@@ -471,7 +471,7 @@ bool gpu_try_solve_opened_single_graph(
     cudaError_t inst_err = cudaGraphInstantiate(&s_td_open_graph.exec, graph, 0);
 #else
     cudaError_t inst_err =
-        CUDA_CHECK(cudaGraphInstantiate(&s_td_open_graph.exec, graph, nullptr, nullptr, 0));
+        cudaGraphInstantiate(&s_td_open_graph.exec, graph, nullptr, nullptr, 0);
 #endif
     cudaGraphDestroy(graph);
     if (inst_err != cudaSuccess) {
