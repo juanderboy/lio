@@ -141,6 +141,10 @@ template <class T>
 void gpu_set_atom_positions(const HostMatrix<T>& m);
 }
 //==========================================================================================
+// BIG_GRID describes the angular rule shared by input levels 2, 3 and 4.
+// Track the complete level for the lifetime of the active partition.
+static int active_grid_level = -1;
+
 extern "C" void g2g_parameter_init_(
     const unsigned int& norm, const unsigned int& natom,
     const unsigned int& max_atoms,
@@ -155,6 +159,7 @@ extern "C" void g2g_parameter_init_(
     double* e3, double* wang, double* wang2, double* wang3,
     bool& use_libxc, const unsigned int& ex_functional_id, 
     const unsigned int& ec_functional_id, bool& becke){
+  active_grid_level = -1;
   fortran_vars.atoms = natom;
   fortran_vars.max_atoms = max_atoms;
   if (fortran_vars.atoms > MAX_ATOMS) {
@@ -337,6 +342,7 @@ extern "C" void g2g_deinit_(void) {
 }
 //============================================================================================================
 void compute_new_grid(const unsigned int grid_type) {
+  active_grid_level = -1;
   switch (grid_type) {
     case 0:
       fortran_vars.grid_type = SMALL_GRID;
@@ -409,6 +415,7 @@ void compute_new_grid(const unsigned int grid_type) {
   partition.compute_functions(fortran_vars.do_forces, fortran_vars.gga);
 
 #endif
+  active_grid_level = static_cast<int>(grid_type);
 }
 //==============================================================================================================
 // Toggles single-cube group merging for the next partition rebuild (TD only).
@@ -445,11 +452,7 @@ extern "C" void g2g_reload_atom_positions_(const unsigned int& grid_type,
 }
 //==============================================================================================================
 extern "C" void g2g_new_grid_(const unsigned int& grid_type) {
-  //	cout << "<======= GPU New Grid (" << grid_type << ")========>" << endl;
-  if (grid_type == (uint)fortran_vars.grid_type)
-    ;
-  //		cout << "not loading, same grid as loaded" << endl;
-  else
+  if (active_grid_level < 0 || grid_type != static_cast<unsigned int>(active_grid_level))
     compute_new_grid(grid_type);
 }
 
