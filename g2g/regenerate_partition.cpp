@@ -476,6 +476,10 @@ void Partition::regenerate(void) {
   // Computa las posiciones de los puntos (y los guarda).
   for (uint atom = 0; atom < fortran_vars.atoms; atom++) {
     uint atom_shells = fortran_vars.shells(atom);
+    const bool mixed = fortran_vars.grid_size == MIXED_GRID_SIZE;
+    const bool iron = mixed && fortran_vars.atom_Z(atom) == 26;
+    const uint first = iron ? BIG_GRID_SIZE : 0;
+    const uint end = mixed && !iron ? BIG_GRID_SIZE : fortran_vars.grid_size;
     const double3& atom_position(fortran_vars.atom_positions(atom));
 
     double t0 = M_PI / (atom_shells + 1);
@@ -488,7 +492,7 @@ void Partition::regenerate(void) {
       double r1 = rm * (1.0 + x) / (1.0 - x);
       double wrad = w * (r1 * r1) * rm * 2.0 / ((1.0 - x) * (1.0 - x));
 
-      for (uint point = 0; point < (uint)fortran_vars.grid_size; point++) {
+      for (uint point = first; point < end; ++point) {
         double3 rel_point_position =
             make_double3(fortran_vars.e(point, 0), fortran_vars.e(point, 1),
                          fortran_vars.e(point, 2));

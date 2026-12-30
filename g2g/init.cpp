@@ -9,6 +9,7 @@
 #include "hardware_topo.h"
 #include "common.h"
 #include "init.h"
+#include "lebedev_590.h"
 #include "timer.h"
 #include "partition.h"
 #include "matrix.h"
@@ -341,6 +342,30 @@ extern "C" void g2g_deinit_(void) {
   partition.clear();
 }
 //============================================================================================================
+// Point::point indexes the same weight table in the energy and in both
+// analytic gradient backends. Append Fe directions after the native rule.
+static void install_iron_grid() {
+  static_assert(sizeof(kLebedev590) / sizeof(kLebedev590[0]) ==
+                    MIXED_GRID_SIZE - BIG_GRID_SIZE,
+                "Unexpected angular grid size");
+  static double directions[3 * MIXED_GRID_SIZE];
+  static double weights[MIXED_GRID_SIZE];
+  auto& v = fortran_vars;
+  for (int i = 0; i < BIG_GRID_SIZE; ++i) {
+    weights[i] = v.wang3(i);
+    for (int j = 0; j < 3; ++j) directions[j * MIXED_GRID_SIZE + i] = v.e3(i, j);
+  }
+  for (int i = BIG_GRID_SIZE; i < MIXED_GRID_SIZE; ++i) {
+    const auto& row = kLebedev590[i - BIG_GRID_SIZE];
+    weights[i] = row[3];
+    for (int j = 0; j < 3; ++j) directions[j * MIXED_GRID_SIZE + i] = row[j];
+  }
+  v.grid_size = MIXED_GRID_SIZE;
+  v.e = FortranMatrix<double>(directions, MIXED_GRID_SIZE, 3,
+                              MIXED_GRID_SIZE);
+  v.wang = FortranMatrix<double>(weights, MIXED_GRID_SIZE, 1, MIXED_GRID_SIZE);
+}
+
 void compute_new_grid(const unsigned int grid_type) {
   active_grid_level = -1;
   switch (grid_type) {
@@ -375,6 +400,7 @@ void compute_new_grid(const unsigned int grid_type) {
       }
       break;
     case 3:
+    case 33:  // Legacy level 3 with 194 directions on every atom.
       fortran_vars.grid_type = BIG_GRID;
       fortran_vars.grid_size = BIG_GRID_SIZE;
       fortran_vars.e = fortran_vars.e3;
@@ -399,6 +425,15 @@ void compute_new_grid(const unsigned int grid_type) {
     default:
       throw std::runtime_error("Error de grilla");
       break;
+  }
+
+  if (grid_type == 3) {
+    for (uint i = 0; i < fortran_vars.atoms; ++i) {
+      if (fortran_vars.atom_Z(i) == 26) {
+        install_iron_grid();
+        break;
+      }
+    }
   }
 
   Timer t_grilla;

@@ -86,8 +86,8 @@ subroutine lio_defaults()
 
 !   Cube, grid and other options.
     Iexch          = 9             ;
-    IGRID          = 2             ;
-    IGRID2         = 2             ;
+    IGRID          = 3             ;
+    IGRID2         = 3             ;
     timers         = 0             ;
     NUNP           = 0             ; 
     energy_freq    = 1             ;

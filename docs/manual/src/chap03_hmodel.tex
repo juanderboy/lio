@@ -79,15 +79,15 @@
       This is ignored when using the AINT module. \\
       \\
    
-      iGrid & $ integer = 2 $ \\
-      & Grid type when iterating through SCF. Available 
-      values are 1 (less dense) and 2 (more dense).\\
+      iGrid & $ integer = 3 $ \\
+      & Grid for SCF iterations. Level 3 uses 590 Lebedev directions
+      per shell on Fe and 194 elsewhere. Level 33 uses the same radii
+      with 194 directions everywhere. Levels 0, 1, 2 and 4 are unchanged.\\
       \\
-   
-      iGrid2 & $ integer = 2 $ \\
-      & Grid type for the final density calculation in
-      SCF. Available values are 1 (less dense) and 2
-      (more dense).\\
+      iGrid2 & $ integer = 3 $ \\
+      & Final SCF grid. Uses the same choices as iGrid.
+      Both settings default independently to 3. Set both to 2
+      to reproduce the previous defaults.\\
       \\
    \end{longtable}
    \end{Spacing}

@@ -19,7 +19,8 @@ enum GridType { SMALL_GRID, MEDIUM_GRID, BIG_GRID };
 enum GridSize {
   SMALL_GRID_SIZE = 50,
   MEDIUM_GRID_SIZE = 116,
-  BIG_GRID_SIZE = 194
+  BIG_GRID_SIZE = 194,
+  MIXED_GRID_SIZE = BIG_GRID_SIZE + 590
 };
 
 struct FortranVars {

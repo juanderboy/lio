@@ -75,14 +75,14 @@
    precision.\\* \\
 
    \textbf{iGrid}
-   &  \textit{default = 2}
+   &  \textit{default = 3}
    \\*\textit{integer}
-   & Grid type when iterating through SCF.\\* \\
+   & SCF grid. Level 3 uses 590 directions per shell on Fe and 194 on other atoms. Level 33 restores uniform 194-point shells at the same radii.\\* \\
 
    \textbf{iGrid2}
-   &  \textit{default = 2}
+   &  \textit{default = 3}
    \\*\textit{integer}
-   & Grid type for final energy calculation in SCF.\\* \\
+   & Final SCF grid. Same levels as iGrid, with an independent default.\\* \\
 
 
 \end{longtable}

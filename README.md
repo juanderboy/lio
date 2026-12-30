@@ -5,6 +5,26 @@ LIO Project
 
 [Analytic PBE quadrature gradients on CPU and CUDA](docs/pbe_gradient.md)
 
+## Integration grids
+
+Both SCF grid settings now default to level 3. Each radial shell uses 590
+Lebedev directions on Fe (atomic number 26) and 194 on every other element.
+The angular rule applies independently of the optional analytic PBE gradient.
+
+- Set `igrid=2, igrid2=2` to reproduce the previous input defaults.
+- Set `igrid=33, igrid2=33` for the previous level 3 radial grid with
+  194 directions everywhere.
+- Levels 0, 1, 2 and 4 retain their existing rules. Each omitted setting
+  defaults independently to 3. Specify both to reproduce an earlier run.
+
+Sander has its own namelist defaults. The fork's installer updates them in
+the freshly extracted AmberTools26 source before building Sander. With an
+older Sander executable, set both keywords explicitly to 3 and load the
+updated LIO libraries. Check both values in the output. Record both grid
+settings and the LIO revision when comparing trajectories across versions.
+
+## Overview
+
 LIO is a Quantum Mechanical software based on _Density Functional Theory_ (DFT) and real time _Time Dependent Density Functional Theory_ (TD-DFT).
 
 The most computationally intensive calculations are ported to use graphical processors which support CUDA

@@ -162,6 +162,11 @@ source "$prefix/activate.sh"
 if [[ -n $amber ]]; then
   cd "$prefix"
   tar xjf "$amber"
+  # Sander reads the namelist itself and passes both values to LIO.
+  interface=ambertools26_src/AmberTools/src/sander/qm2_extern_lio_module.F90
+  sed -i -E 's/^([[:space:]]+IGRID2? = )2[[:space:]]*$/\13/' "$interface"
+  grep -Eq '^[[:space:]]+IGRID = 3$' "$interface"
+  grep -Eq '^[[:space:]]+IGRID2 = 3$' "$interface"
   cmake -S ambertools26_src -B build -DCOMPILER=GNU -DCMAKE_INSTALL_PREFIX="$prefix/ambertools26" \
     -DMPI=FALSE -DCUDA=FALSE -DBUILD_PYTHON=FALSE -DINSTALL_TESTS=FALSE -DDOWNLOAD_MINICONDA=FALSE \
     -DCHECK_UPDATES=FALSE -DLIOHOME="$LIOHOME" -DFORCE_EXTERNAL_LIBS=lio -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON
