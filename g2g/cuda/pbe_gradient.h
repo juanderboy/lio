@@ -19,11 +19,23 @@ static void cuda_pbe_gradient(PointGroupGPU<base_scalar_type>& group,
     }
     for(int i=0;i<n;i++)local(i)=group.local2global_nuc[i];
     for(int i=0;i<m;i++)atom(i)=local(group.func2local_nuc(i));
+    // Grid points are normally consecutive within an atomic shell.
+    // Keep the radial factor local to this group and preserve double
+    // precision even when the final Becke weights are stored as floats.
+    int last_atom=-1;
+    uint last_shell=0;
+    double radial=0;
     for(int i=0;i<pts;i++){
-      auto &p=group.points[i];int h=p.atom;
-      double dt=M_PI/(1+v.shells(h)),theta=dt*(1+p.shell),c=cos(theta);
-      double rm=v.rm(h),r=rm*(1+c)/(1-c);
-      double raw=dt*fabs(sin(theta))*r*r*rm*2/((1-c)*(1-c))*v.wang(p.point);
+      const auto &p=group.points[i];
+      const int h=p.atom;
+      if(h!=last_atom || p.shell!=last_shell){
+        const double dt=M_PI/(1+v.shells(h)),theta=dt*(1+p.shell),c=cos(theta);
+        const double rm=v.rm(h),r=rm*(1+c)/(1-c);
+        radial=dt*fabs(sin(theta))*r*r*rm*2/((1-c)*(1-c));
+        last_atom=h;
+        last_shell=p.shell;
+      }
+      const double raw=radial*v.wang(p.point);
       samples[i]={p.position.x,p.position.y,p.position.z,p.weight,raw,h};
     }
     // Pack all geometry and mappings in a single transfer. Both structs
@@ -44,7 +56,9 @@ static void cuda_pbe_gradient(PointGroupGPU<base_scalar_type>& group,
     auto *atom_d=reinterpret_cast<uint*>(buf+sb+pb);
     auto *local_d=atom_d+m;
     const size_t square=size_t(m)*m,rect=size_t(ld)*m;
-    const size_t weight_bytes=size_t(5)*(n+1)*pts*sizeof(double);
+    // Product, Cartesian response (3), radius, radial response and
+    // product excluding a single zero. Pair geometry follows these planes.
+    const size_t weight_bytes=size_t(7)*(n+1)*pts*sizeof(double);
     const size_t weight_slots=(weight_bytes+size_t(n)*n*sizeof(PairGeometry))/sizeof(scalar_type);
     ensure_scratch_elems(scratch.pbe_output,pts+3*v.atoms);
     auto *F=scratch.pbe_output.data,*out=F+pts;
@@ -96,7 +110,10 @@ static void cuda_pbe_gradient(PointGroupGPU<base_scalar_type>& group,
     auto *pairs=reinterpret_cast<PairGeometry*>(reinterpret_cast<unsigned char*>(scratch.pbe_work.data)+weight_bytes);
     prepare_pairs<<<dim3((n+15)/16,(n+15)/16),dim3(16,16)>>>(n,local_d,sites_d,pairs);
     cudaAssertNoError("prepare_pairs");
-    pbe_weights<<<blocks,128>>>(pts,n,local_d,sites_d,samples_d,F,out,
+    // One warp per block gives the scheduler finer granularity for
+    // variable-length pair loops. Other gradient kernels keep 128 threads.
+    constexpr int weight_threads=32;
+    pbe_weights<<<(pts+weight_threads-1)/weight_threads,weight_threads>>>(pts,n,local_d,sites_d,samples_d,F,out,
         reinterpret_cast<double*>(scratch.pbe_work.data),pairs);
     cudaAssertNoError("pbe_weights");
     HostMatrix<double> result(3*v.atoms);

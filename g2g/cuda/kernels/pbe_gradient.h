@@ -104,7 +104,7 @@ __global__ void pbe_weights(int pts,int n,const unsigned *local,const GridSite *
   const size_t plane=size_t(n+1)*pts;
   auto *products=tmp+k;
   auto *dx=products+plane,*dy=dx+plane,*dz=dy+plane;
-  auto *radii=dz+plane;
+  auto *radii=dz+plane,*dr=radii+plane,*excluded=dr+plane;
   for(int i=0;i<n;i++)radii[i*pts]=site_radius(p,sites[local[i]]);
   radii[n*pts]=site_radius(p,sites[p.home]);
   double total=0,home=0;
@@ -114,13 +114,22 @@ __global__ void pbe_weights(int pts,int n,const unsigned *local,const GridSite *
     auto a=sites[i<n?local[i]:p.home];
     if(i<n && a.atom==p.home)found=true;
     double ra=radii[i*pts],product=1;
+    // A rounded zero can have a nonzero slope. Keep the product of
+    // all remaining factors for that derivative. Two exact zeros
+    // make every first derivative vanish, including at a nonlocal home.
+    bool has_zero=false;
     for(int j=0;j<n;j++)if(i!=j){
       auto b=sites[local[j]];
-      product*=cell_switch(i<n?pairs[i*n+j]:pair_geometry(a,b),ra,radii[j*pts]).value;
-      if(product==0)break;
+      double value=cell_switch(i<n?pairs[i*n+j]:pair_geometry(a,b),ra,radii[j*pts]).value;
+      if(value==0){
+        if(has_zero){product=0;break;}
+        has_zero=true;
+      }else product*=value;
     }
+    excluded[i*pts]=product;
+    if(has_zero)product=0;
     products[i*pts]=product;
-    dx[i*pts]=dy[i*pts]=dz[i*pts]=0;
+    dr[i*pts]=dx[i*pts]=dy[i*pts]=dz[i*pts]=0;
     if(i<n)total+=product;
     if(a.atom==p.home)home=product;
   }
@@ -128,34 +137,35 @@ __global__ void pbe_weights(int pts,int n,const unsigned *local,const GridSite *
   for(int i=0;i<n+int(!found);i++){
     auto a=sites[i<n?local[i]:p.home];
     const double factor=p.raw*F[k]/total*((a.atom==p.home)-(i<n?home/total:0));
-    if(factor==0)continue;
+    if(factor==0 || excluded[i*pts]==0)continue;
     double ra=radii[i*pts],product=products[i*pts];
-    double x=0,y=0,z=0;
+    double x=0,y=0,z=0,r=0;
     for(int j=0;j<n;j++)if(i!=j){
       auto b=sites[local[j]]; double rb=radii[j*pts];
       auto t=cell_switch(i<n?pairs[i*n+j]:pair_geometry(a,b),ra,rb);
-      if(t.slope==0)continue;
-      double other=1;
-      if(t.value!=0)other=product/t.value;
-      else for(int l=0;l<n;l++)if(l!=i && l!=j){
-        auto d=sites[local[l]];other*=cell_switch(i<n?pairs[i*n+l]:pair_geometry(a,d),ra,radii[l*pts]).value;
-      }
+      if(t.slope==0 || (product==0 && t.value!=0))continue;
+      // The nonzero switch is half of 1-u, so its reciprocal fits
+      // in double precision even for u immediately below one.
+      double other=t.value==0?excluded[i*pts]:product*__drcp_rn(t.value);
       double c=factor*other*t.slope;
       if(c==0)continue;
-      double u=t.mu*t.inv;
-      x-=c*((p.x-a.x)/ra+u*(a.x-b.x));
-      y-=c*((p.y-a.y)/ra+u*(a.y-b.y));
-      z-=c*((p.z-a.z)/ra+u*(a.z-b.z));
-      dx[j*pts]+=c*((p.x-b.x)/rb+u*(a.x-b.x));
-      dy[j*pts]+=c*((p.y-b.y)/rb+u*(a.y-b.y));
-      dz[j*pts]+=c*((p.z-b.z)/rb+u*(a.z-b.z));
+      // Separate the radial coefficients from the pair displacement.
+      // Apply each site's unit vector once after summing over pairs.
+      double u=c*t.mu*t.inv;
+      double xx=u*(a.x-b.x),yy=u*(a.y-b.y),zz=u*(a.z-b.z);
+      x-=xx;y-=yy;z-=zz;r-=c;
+      dx[j*pts]+=xx;dy[j*pts]+=yy;dz[j*pts]+=zz;dr[j*pts]+=c;
     }
+    dr[i*pts]+=r;
     dx[i*pts]+=x;dy[i*pts]+=y;dz[i*pts]+=z;
   }
   double x=0,y=0,z=0;
   for(int i=0;i<n;i++){
     if(local[i]==p.home)continue;
     double a=dx[i*pts],b=dy[i*pts],c=dz[i*pts];
+    auto site=sites[local[i]];
+    double scale=radii[i*pts]>0 ? dr[i*pts]/radii[i*pts] : 0;
+    a+=scale*(p.x-site.x);b+=scale*(p.y-site.y);c+=scale*(p.z-site.z);
     add_xyz(out,local[i],a,b,c);
     x-=a;y-=b;z-=c;
   }
