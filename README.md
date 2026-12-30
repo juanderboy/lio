@@ -1,9 +1,9 @@
 LIO Project
 ============
 
-[Instalación en Ubuntu y WSL2 con CPU, GPU y Sander](docs/instalacion.md)
+[Install LIO on Ubuntu or WSL2 with CPU, GPU and Sander support](docs/instalacion.md)
 
-[Gradiente analítico de la cuadratura PBE en CPU y CUDA](docs/pbe_gradient.md)
+[Analytic PBE quadrature gradients on CPU and CUDA](docs/pbe_gradient.md)
 
 LIO is a Quantum Mechanical software based on _Density Functional Theory_ (DFT) and real time _Time Dependent Density Functional Theory_ (TD-DFT).
 

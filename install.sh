@@ -24,8 +24,8 @@ while (($#)); do
 done
 [[ $jobs =~ ^[1-9][0-9]*$ ]] || exit 2
 bad=0
-printf 'LIO · Comprobación de dependencias para %s%s\n' "${mode^^}" "${amber:+ + Sander}"
-missing() { printf '[ERROR] Falta o es incompatible %s\n' "$*" >&2; bad=$((bad+1)); }
+printf 'LIO · Dependency check for %s%s\n' "${mode^^}" "${amber:+ + Sander}"
+missing() { printf '[ERROR] Missing or incompatible dependency: %s\n' "$*" >&2; bad=$((bad+1)); }
 packages=()
 package_error() {
   missing "$1"
@@ -54,7 +54,7 @@ if command -v gcc >/dev/null; then
     if [[ -f $path ]]; then printf '[OK] %s\n' "${lib^^}"; else package_error "lib$lib.so" "lib$lib-dev"; fi
   done
 else
-  echo 'No se pudieron comprobar BLAS, LAPACK y OpenBLAS sin gcc.'
+  echo 'Cannot check BLAS, LAPACK and OpenBLAS without gcc.'
 fi
 opts=(cpu=1 cuda=0)
 if [[ $mode == gpu ]]; then
@@ -75,44 +75,44 @@ if [[ $mode == gpu ]]; then
   sm=
   if cap=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | sed -n '1p') && [[ $cap =~ ^[0-9]+[.][0-9]$ ]]; then
     sm=${cap/./}
-    printf '[OK] GPU NVIDIA (sm_%s)\n' "$sm"
+    printf '[OK] NVIDIA GPU (sm_%s)\n' "$sm"
   else
-    missing 'nvidia-smi o el acceso a la GPU'
+    missing 'nvidia-smi or GPU access'
     if [[ -d /usr/lib/wsl/lib ]] || grep -qi microsoft /proc/version; then
-      echo 'En WSL2 comprobá nvidia-smi en Windows y actualizá allí el controlador NVIDIA. No instales el driver Linux dentro de WSL. https://docs.nvidia.com/cuda/wsl-user-guide/' >&2
+      echo 'On WSL2, check nvidia-smi and update the NVIDIA driver on Windows. Do not install the Linux driver inside WSL. https://docs.nvidia.com/cuda/wsl-user-guide/' >&2
     else
-      echo 'Probá nvidia-smi en un nodo con GPU asignada. En Linux local revisá el controlador en https://www.nvidia.com/Download/index.aspx' >&2
+      echo 'Run nvidia-smi on a node with an allocated GPU. On native Linux, check the driver at https://www.nvidia.com/Download/index.aspx' >&2
     fi
   fi
   if [[ -x $CUDA_HOME/bin/nvcc ]]; then
-    nvcc --version | sed -n 's/^Cuda compilation tools, release /[OK] CUDA /p' || cuda_error 'la ejecución de nvcc'
+    nvcc --version | sed -n 's/^Cuda compilation tools, release /[OK] CUDA /p' || cuda_error 'nvcc execution'
     if [[ -n $sm ]]; then
-      nvcc --list-gpu-code | grep -Fx "sm_$sm" >/dev/null || cuda_error "el soporte de nvcc para sm_$sm"
+      nvcc --list-gpu-code | grep -Fx "sm_$sm" >/dev/null || cuda_error "nvcc support for sm_$sm"
     fi
   else
-    cuda_error 'nvcc en CUDA_HOME'
+    cuda_error 'nvcc under CUDA_HOME'
   fi
   opts=(cpu=0 cuda=1 "GENCODE_FLAGS=-gencode arch=compute_$sm,code=sm_$sm -gencode arch=compute_$sm,code=compute_$sm")
 fi
 if [[ -n $amber ]]; then
   for tool in cmake bison flex m4 bzip2; do tool_check "$tool"; done
   if [[ ! -f $amber || ! -r $amber ]]; then
-    missing "el archivo de AmberTools26 ($amber)"
-    echo 'Indicá con --amber la ruta al .tar.bz2 original. Descargá el código fuente de AmberTools26 en https://ambermd.org/GetAmber.php' >&2
+    missing "AmberTools26 archive ($amber)"
+    echo 'Pass the original .tar.bz2 path with --amber. Download the AmberTools26 source archive from https://ambermd.org/GetAmber.php' >&2
   elif ! echo "370620f5ddb646e552a182ce8625b78e  $(realpath -- "$amber")" | md5sum -c --status; then
-    missing 'la suma MD5 de AmberTools26'
-    echo 'Comprobá la versión en https://ambermd.org/GetAmber.php y volvé a descargar el archivo si está dañado. Esta receta usa la distribución inicial.' >&2
+    missing 'AmberTools26 MD5 checksum'
+    echo 'Check the version at https://ambermd.org/GetAmber.php and download the archive again if damaged. This installer expects the initial release.' >&2
   else
     amber=$(realpath -- "$amber")
-    echo '[OK] Archivo de AmberTools26 verificado'
+    echo '[OK] AmberTools26 archive verified'
   fi
 fi
 disk=${prefix:-$PWD}
 while [[ ! -d $disk ]]; do disk=$(dirname "$disk"); done
-df -h --output=avail,pcent "$disk" | awk 'NR==2 {print "Espacio libre en el volumen consultado: " $1 " (" $2 " usado)"}'
+df -h --output=avail,pcent "$disk" | awk 'NR==2 {print "Available disk space: " $1 " (" $2 " used)"}'
 if ((bad)); then
   if ((${#packages[@]})); then
-    printf '\nEn Ubuntu o Debian podés instalar los paquetes faltantes con\n  sudo apt update && sudo apt install %s\n' "${packages[*]}" >&2
+    printf '\nOn Ubuntu or Debian, run the following command to install missing packages.\n  sudo apt update && sudo apt install %s\n' "${packages[*]}" >&2
   fi
   if ((need_cuda)); then
     found=0
@@ -120,19 +120,19 @@ if ((bad)); then
       [[ -x $candidate/bin/nvcc && -f $candidate/include/cuda_runtime.h ]] || continue
       [[ -f $candidate/lib64/libcudart.so && -f $candidate/lib64/libcublas.so && -f $candidate/lib64/libcusolver.so ]] || continue
       if [[ -n $sm ]] && ! "$candidate/bin/nvcc" --list-gpu-code 2>/dev/null | grep -Fx "sm_$sm" >/dev/null; then continue; fi
-      printf 'Encontré otro CUDA Toolkit. Probá en esta terminal\n  export CUDA_HOME=%q\n  export PATH="$CUDA_HOME/bin:$PATH"\n' "$candidate" >&2
+      printf 'Found another CUDA toolkit. Try the following in this shell.\n  export CUDA_HOME=%q\n  export PATH="$CUDA_HOME/bin:$PATH"\n' "$candidate" >&2
       found=1
       break
     done
     if (( ! found )); then
-      echo 'Si ya tenés CUDA, apuntá CUDA_HOME al directorio que contiene bin/nvcc. Para instalar un toolkit compatible con tu GPU, elegí tu sistema en https://developer.nvidia.com/cuda-toolkit-archive y seguí las instrucciones de NVIDIA. En WSL elegí WSL-Ubuntu y solo el toolkit.' >&2
+      echo 'If CUDA is installed, set CUDA_HOME to the directory containing bin/nvcc. To install a compatible toolkit, select your system at https://developer.nvidia.com/cuda-toolkit-archive and follow NVIDIA instructions. On WSL select WSL-Ubuntu and install only the toolkit.' >&2
     fi
   fi
-  printf 'Resultado: %d problema(s). Revisá las líneas [ERROR] y docs/instalacion.md.\n' "$bad" >&2
+  printf 'Found %d issue(s). Check the [ERROR] lines and docs/instalacion.md.\n' "$bad" >&2
   exit 1
 fi
-echo 'Resultado: todas las dependencias comprobadas están disponibles.'
-if ((check)); then echo 'Solo diagnóstico. No se compiló ni instaló nada.'; fi
+echo 'All checked dependencies are available.'
+if ((check)); then echo 'Check only. Nothing was built or installed.'; fi
 ((check==0)) || exit 0
 [[ $prefix == /* && $prefix != *[[:space:]]* && ! -e $prefix ]] || { echo 'Choose a new absolute --prefix without spaces' >&2; exit 2; }
 mkdir "$prefix"

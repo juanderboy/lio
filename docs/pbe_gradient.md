@@ -1,21 +1,23 @@
-# Gradiente analítico de la cuadratura PBE
+# Analytic gradients of the PBE quadrature
 
-El cálculo experimental se activa en tiempo de ejecución con `LIO_PBE_GRAD=1`. Se conserva el comportamiento anterior al omitir la variable o darle otro valor. La opción actúa en el cálculo de fuerzas para PBE interno puro, tanto restringido como unrestricted, en CPU y CUDA. Quedan fuera PBE0, Libxc y otros funcionales. Las pruebas locales cubren la grilla 3/3 en doble y mixta. Falta validar las trayectorias QM/MM con Sander.
+Set `LIO_PBE_GRAD=1` at runtime to enable the experimental gradient. Leaving the variable unset or assigning any other value keeps the original behavior. The option applies to LIO's internal pure PBE functional in restricted and unrestricted calculations on CPU and CUDA. It excludes PBE0, Libxc and other functionals. Local tests cover grid 3/3 in double and mixed precision. Short Sander pilots have run successfully. Long QM/MM trajectories still need validation.
 
-Después de compilar LIO y activar su entorno, se pueden comparar ambos caminos en directorios independientes con los mismos archivos de entrada.
+After compiling LIO and activating its environment, compare both paths in separate directories with identical inputs. Run the following command for the new gradient and repeat with `LIO_PBE_GRAD=0` for the original gradient.
 
 ```bash
 LIO_PBE_GRAD=1 "$LIOHOME/liosolo/liosolo" -i lio.in -c geom.xyz -v
 ```
 
-Para verificar el ejecutable, desde la raíz del repositorio se puede correr `python3 test/test_pbe_gradient.py`. La prueba compara el gradiente de agua restringida, agua unrestricted y O₂ triplete contra diferencias centrales de energías SCF. El umbral absoluto de 1e-5 Hartree/bohr contempla la precisión mixta y el redondeo de la salida. El test requiere Python 3, las bases de LIO y el entorno del ejecutable activo.
+## Regression test
 
-## Qué se deriva
+Run `python3 test/test_pbe_gradient.py` from the repository root with the LIO environment active. The test requires Python 3 and the LIO basis sets. It compares gradients for restricted water, unrestricted water and triplet O₂ against central differences of converged SCF energies. The absolute tolerance of 1e-5 Hartree/bohr accommodates mixed precision and rounding in the force output.
 
-La energía de cada punto es su peso por la densidad de energía XC. Con matrices de densidad y listas activas fijas se derivan las funciones de base, las coordenadas del punto que acompaña a su núcleo y la partición de Becke normalizada. Las derivadas del funcional respecto de las densidades y de sus gradientes se comparten entre CPU y GPU. Para capa abierta la correlación depende del gradiente de la densidad total, por lo que se incluyen los términos cruzados de espín.
+## What the calculation differentiates
 
-La opción conserva el SCF y la construcción de la matriz de Fock. La comprobación de la derivada XC a densidad fija y la comparación del gradiente total con energías de SCF independientes son controles diferentes. Un cambio de solución electrónica o de lista activa puede afectar al segundo. También puede persistir sensibilidad a rotaciones.
+Each grid point contributes its weight times the XC energy density. At fixed density matrices and active lists, the gradient accounts for changes in the basis functions, motion of each point with its parent nucleus and changes in the normalized Becke weights. CPU and CUDA share the functional derivatives with respect to the densities and their spatial gradients. In open-shell calculations, correlation depends on the gradient of the total density, which includes the cross term between spin channels.
 
-## Costo y límites
+The option preserves the SCF procedure and Fock matrix construction. Checking the explicit XC derivative at fixed density and checking the total gradient against independent SCF energies test different properties. Changes in the electronic state, active lists or MM environment can affect the latter comparison. Sensitivity to molecular orientation may persist.
 
-En CUDA se reutiliza memoria por dispositivo para las dos contracciones de cada canal y la respuesta de los pesos. El espacio temporal crece con el producto entre puntos y funciones locales y con el cuadrado del número de centros locales. En mixta las matrices de trabajo siguen la precisión de las funciones de base. La evaluación de las derivadas parciales y la acumulación final usan doble precisión. El costo depende de la composición y de la distribución de puntos. Conviene medir sobre el sistema de interés antes de usarlo en producción.
+## Cost and limitations
+
+CUDA reuses per-device storage for the two contractions per spin channel and for the weight response. Workspace grows with the product of grid points and local basis functions and with the square of the number of local centers. In mixed precision, work matrices use the basis function precision. Functional partial derivatives and final force accumulation use double precision. Runtime depends on molecular composition and point distribution. Benchmark your system before production use.
