@@ -21,6 +21,7 @@
 
 #include "../pointxc/calc_ggaCS.h"
 #include "../pointxc/calc_ggaOS.h"
+#include "../pointxc/pbe_partials.h"
 #include "../pointxc/calc_ldaCS.h"
 
 #if USE_LIBXC
@@ -38,6 +39,8 @@ namespace G2G {
 #include "kernels/weight.h"
 #include "kernels/functions.h"
 #include "kernels/force.h"
+#include "kernels/pbe_gradient.h"
+#include "kernels/open_gradient.h"
 #include "kernels/transpose.h"
 #include "kernels/becke.h"
 #include "kernels/rmm_scatter.h"
@@ -171,8 +174,16 @@ struct GpuDeviceScratch {
   CudaMatrixUInt cw_nucleii;
   CudaMatrix<scalar_type> cw_weights;
   unsigned long long cw_atom_gen = 0;
+  CudaMatrix<double> pbe_input, pbe_output;
+  CudaMatrix<scalar_type> pbe_work;
+  CudaMatrix<Grad4> pbe_rho;
+  std::vector<unsigned char> pbe_host;
 
   void deallocate() {
+    pbe_input.deallocate();
+    pbe_work.deallocate();
+    pbe_output.deallocate();
+    pbe_rho.deallocate();
     partial_densities_a.deallocate();
     partial_densities_b.deallocate();
     dxyz_a.deallocate();
@@ -857,6 +868,8 @@ template void gpu_set_atom_positions<double3>(const HostMatrix<double3>& m);
 template void gpu_set_atom_positions<float3>(const HostMatrix<float3>& m);
 #endif
 
+#include "pbe_gradient.h"
+
 template<class scalar_type>
 void PointGroupGPU<scalar_type>::solve_closed(
     Timers& timers,
@@ -1270,7 +1283,11 @@ void PointGroupGPU<scalar_type>::solve_closed(
   function_values_transposed_local.deallocate();
   gradient_values_transposed_local.deallocate();
   /* compute forces */
-  if (compute_forces) {
+  if (compute_forces && !lda && use_discrete_pbe()) {
+    timers.forces.start_and_sync();
+    cuda_pbe_gradient(*this, scratch, false, false, fort_forces_ms);
+    timers.forces.pause_and_sync();
+  } else if (compute_forces) {
     // The gather kernel wrote a symmetric buffer, so the cuArray copy made
     // above is already in the form density_derivs expects — no re-pack /
     // re-upload needed.
@@ -1906,7 +1923,11 @@ void PointGroupGPU<scalar_type>::solve_opened(
 
 
   /* compute forces */
-  if (compute_forces) {
+  if (compute_forces && !lda && use_discrete_pbe()) {
+    timers.forces.start_and_sync();
+    cuda_pbe_gradient(*this, scratch, true, use_gemm_density, fort_forces_ms);
+    timers.forces.pause_and_sync();
+  } else if (compute_forces) {
     if (use_gemm_density) {
       // Open-shell GEMM forces path: rdm_local_dev_a already holds true
       // symmetric [S_a | S_b] = [P_a | P_b] of shape (rmm_width x 2*group_m).

@@ -17,6 +17,7 @@
 #include "cpu_kernels.h"
 #include "../pointxc/calc_ggaCS.h"
 #include "../pointxc/calc_ggaOS.h"
+#include "../pointxc/pbe_partials.h"
 #include "../pointxc/calc_ldaCS.h"
 
 #if USE_LIBXC
@@ -29,6 +30,7 @@ using std::endl;
 using std::vector;
 
 namespace G2G {
+#include "pbe_gradient.h"
 
 template <class scalar_type>
 void PointGroupCPU<scalar_type>::solve_closed(
@@ -186,7 +188,9 @@ void PointGroupCPU<scalar_type>::solve_closed(
   timers.density.pause();
 
   timers.forces.start();
-  if (compute_forces) {
+  if (compute_forces && !lda && use_discrete_pbe()) {
+    cpu_pbe_gradient(*this, rmm_input, nullptr, fort_forces);
+  } else if (compute_forces) {
     // Build flat per-function atom index once from the shell structure.
     vector<unsigned> func2nuc_vec(group_m);
     for (int i = 0, ii = 0; i < (int)this->total_functions_simple(); i++) {
@@ -422,7 +426,9 @@ void PointGroupCPU<scalar_type>::solve_opened(
   timers.density.pause();
 
   timers.forces.start();
-  if (compute_forces) {
+  if (compute_forces && !lda && use_discrete_pbe()) {
+    cpu_pbe_gradient(*this, rmm_input_a, &rmm_input_b, fort_forces);
+  } else if (compute_forces) {
     HostMatrix<scalar_type> ddx_a, ddy_a, ddz_a;
     HostMatrix<scalar_type> ddx_b, ddy_b, ddz_b;
     // Build flat per-function atom index once from the shell structure.
