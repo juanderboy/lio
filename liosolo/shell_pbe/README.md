@@ -61,9 +61,39 @@ In screened fixed mode, `mask.bin` contains one signed byte per shell and
 point, shell index varying fastest (1 active, 0 skipped). The AO arrays are
 still dense. This path does not extend the legacy Cartesian driver or CUDA.
 
+## Direct Coulomb fitting
+
+Append `direct` to `fixed` or `scf` to replace the dense three-center tensor
+with two passes over orbital shell pairs and auxiliary shells. This works
+with either grid and with `screen`. Each orbital shell accumulates its own
+auxiliary RHS using triangular symmetry. The first pass is followed by one
+global metric projection and the second pass builds the symmetric J matrix.
+The metric is factored once per geometry. Three-center blocks are recomputed
+twice per density. This is a low-memory reference for timing and validation.
+
+For an isolated J calculation run `shell_pbe fit` without other options.
+Use a zero grid count and supply both spin densities as in native fixed mode.
+The program skips grid generation, one-electron integrals and XC. The output
+stream contains only the Coulomb energy followed by J(n,n) in Fortran order.
+The 1 GiB fit check covers the metric, partial RHS and density/J matrices.
+It excludes library workspace and temporary shell blocks.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=4
+python3 test/check_shell_fit.py liosolo/shell_pbe/shell_pbe
+```
+
+The test compares direct and dense fits, repeats with a redundant auxiliary
+and checks a water SCF. Append `--heme /path/to/qm.xyz` for a separate test
+on the first frame of a neutral doublet with 57 centers (atomic numbers,
+angstrom). This test supplies def2-TZVP for Fe and def2-SVP elsewhere through
+the existing element blocks, with def2-universal-J throughout. It compares
+against PySCF in auxiliary slabs using spin-normalized MINAO densities.
+It does not read MM charges or restart a trajectory.
+
 ## Input and output
 
-Run in a fresh working directory with the argument `fixed` or `scf`.
+For PBE, run in a fresh working directory with the argument `fixed` or `scf`.
 The executable reads these files and replaces `result.bin` on success.
 Check the exit status before reading any result.
 

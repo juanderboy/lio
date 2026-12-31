@@ -1,7 +1,7 @@
 ! Small-system validation executable. See README.md for the input contract.
 program shell_pbe
    use basis_subs, only: molecular_shells, inspect_basis
-   use shell_model, only: dp, shell, enumerate, integrals, grid_values, shell_bounds
+   use shell_model, only: dp, shell, enumerate, integrals, grid_values, shell_bounds, direct_j, factor_metric
    use iso_c_binding, only: c_signed_char
    use shell_solver, only: solve
    use ieee_arithmetic, only: ieee_is_finite
@@ -31,14 +31,14 @@ program shell_pbe
    integer, allocatable :: z(:)
    integer :: nat,ng,n,m,occ(2),i,j,stat,file
    character(32) :: mode
-   logical :: native
-   integer :: cap,ns
+   logical :: native,direct,screen
+   integer :: cap,ns,stored
    character(32) :: option
    integer(c_signed_char), allocatable :: mask(:,:)
    real(dp), allocatable :: bounds(:,:)
 
    call get_command_argument(1,mode)
-   if (mode/="fixed" .and. mode/="scf") error stop "expected fixed or scf"
+   if (mode/="fixed" .and. mode/="scf" .and. mode/="fit") error stop "expected fixed, scf or fit"
    ! Input and output are native double-precision streams, not Amber restarts.
    open(newunit=file,file="geometry",status="old",action="read")
    read(file,*) nat,ng,occ
@@ -55,10 +55,43 @@ program shell_pbe
    n=model%orbital%nsph
    m=model%auxiliary%nsph
    call enumerate(model%orbital,z,xyz,orb)
-   call get_command_argument(2,option)
-   if (command_argument_count()>2 .or. (option/="" .and. option/="screen")) error stop "unknown grid option"
+   direct=.false.
+   screen=.false.
+   do i=2,command_argument_count()
+      call get_command_argument(i,option)
+      select case(option)
+      case("direct")
+         if (direct) error stop "duplicate direct"
+         direct=.true.
+      case("screen")
+         if (screen) error stop "duplicate screen"
+         screen=.true.
+      case default
+         error stop "unknown option"
+      end select
+   enddo
+   if (mode=="fit") then
+      if (ng/=0 .or. command_argument_count()/=1) error stop "fit expects no grid or options"
+      if (8.d0*(real(m,dp)*m+real(m,dp)*size(orb)+4.d0*n*n)>1024.d0**3) error stop "fit exceeds 1 GiB"
+      call enumerate(model%auxiliary,z,xyz,aux)
+      allocate(p(n,n,2),metric(m,m),s(n,n),t(n,n))
+      open(newunit=file,file="input.bin",access="stream",form="unformatted",status="old")
+      read(file) p
+      close(file)
+      if (.not.all(ieee_is_finite(p)) .or. any(occ<0) .or. any(occ>n)) error stop "invalid fit input"
+      s=sum(p,dim=3)
+      if (maxval(abs(s-transpose(s)))>1.d-10) error stop "asymmetric density"
+      print *, "Orbitals and auxiliaries",n,m
+      call factor_metric(aux,metric)
+      call direct_j(orb,aux,s,metric,t)
+      if (.not.all(ieee_is_finite(t))) error stop "invalid J"
+      open(newunit=file,file="result.bin",access="stream",form="unformatted",status="replace")
+      write(file) 0.5_dp*sum(s*t),t
+      close(file)
+      stop
+   endif
    ns=0
-   if (option=="screen") then
+   if (screen) then
       if (.not.native) error stop "screen requires native grid"
       ns=size(orb)
    endif
@@ -79,11 +112,13 @@ program shell_pbe
       if (ng<=0) error stop "grid generation failed"
       print *, "LIO level 3 points",ng
    endif
-   if (real(size(mask),dp)+8.d0*(real(n,dp)*n*m+4.d0*ng*n+real(m,dp)*m)>1024.d0**3) &
+   stored=merge(0,m,direct)
+   print *, "Stored three-center bytes",8_8*n*n*stored
+   if (real(size(mask),dp)+8.d0*(real(n,dp)*n*stored+4.d0*ng*n+real(m,dp)*m)>1024.d0**3) &
       error stop "B, metric and grid exceed 1 GiB"
    if (.not.native) allocate(points(3,ng),weights(ng))
    call enumerate(model%auxiliary,z,xyz,aux)
-   allocate(ao(ng,n,0:3),p(n,n,2),s(n,n),t(n,n),v(n,n),b(n,n,m),metric(m,m))
+   allocate(ao(ng,n,0:3),p(n,n,2),s(n,n),t(n,n),v(n,n),b(n,n,stored),metric(m,m))
    open(newunit=file,file="input.bin",status="old",access="stream",form="unformatted",action="read")
    if (.not.native) read(file) points,weights
    read(file) p
@@ -111,6 +146,6 @@ program shell_pbe
        maxval(abs(p(:,:,2)-transpose(p(:,:,2))))>1.d-10) error stop "invalid initial spin density"
    call integrals(orb,aux,xyz,z,s,t,v,b,metric)
    call grid_values(orb,points(:,:ng),ao,mask)
-   flat(1:n*n,1:m)=>b
-   call solve(s,t,v,flat,metric,ao,weights(:ng),occ,enuc,p,mode=="fixed")
+   flat(1:n*n,1:stored)=>b
+   call solve(s,t,v,flat,metric,ao,weights(:ng),occ,enuc,p,mode=="fixed",orb,aux)
 end program

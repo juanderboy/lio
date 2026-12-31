@@ -1,5 +1,5 @@
 module shell_solver
-   use shell_model, only: dp, diagonalize
+   use shell_model, only: dp, diagonalize, shell, direct_j
    use ieee_arithmetic, only: ieee_is_finite
    implicit none
    private
@@ -78,7 +78,8 @@ contains
 
    ! Two spin densities, including for a singlet. Use a common orthonormal
    ! basis for the two DIIS commutators. Never use an extrapolated energy.
-   subroutine solve(s,t,v,b,metric,ao,weights,occ,enuc,p,fixed)
+   subroutine solve(s,t,v,b,metric,ao,weights,occ,enuc,p,fixed,orb,aux)
+      type(shell), intent(in) :: orb(:),aux(:)
       real(dp), intent(in) :: s(:,:),t(:,:),v(:,:),b(:,:),metric(:,:),ao(:,:,0:),weights(:),enuc
       integer, intent(in) :: occ(2)
       logical, intent(in) :: fixed
@@ -97,13 +98,18 @@ contains
       do i=1,n
          x(:,i)=x(:,i)/sqrt(eig(i))
       enddo
+      allocate(j(n,n))
       previous=huge(1.d0)
       change=huge(1.d0)
       do iter=1,100
          total=sum(p,dim=3)
-         rhs=matmul(transpose(b),reshape(total,[n*n]))
-         rhs=matmul(metric,matmul(transpose(metric),rhs))
-         j=reshape(matmul(b,rhs),[n,n])
+         if (size(b)==0) then
+            call direct_j(orb,aux,total,metric,j)
+         else
+            rhs=matmul(transpose(b),reshape(total,[n*n]))
+            rhs=matmul(metric,matmul(transpose(metric),rhs))
+            j=reshape(matmul(b,rhs),[n,n])
+         endif
          call xc(ao,weights,p,rho,exc,vx)
          et=sum(t*total)
          ev=sum(v*total)

@@ -2,7 +2,7 @@
 ROOT ?= ../..
 LIB := $(abspath $(ROOT)/lioamber)
 FC = gfortran
-FFLAGS = -O2 -fexternal-blas -fimplicit-none -Wall -Wimplicit-interface
+FFLAGS = -O2 -fopenmp -fexternal-blas -fimplicit-none -Wall -Wimplicit-interface
 
 shell_pbe: shell_model.f90 scf.f90 main.f90 pbe.o grid.o $(LIB)/liblio-g2g.so
 	$(FC) $(FFLAGS) -I$(LIB)/obj $^ -Wl,-rpath,$(LIB) -lopenblas -lstdc++ -o $@

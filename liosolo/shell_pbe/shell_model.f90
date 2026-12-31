@@ -50,35 +50,15 @@ contains
       if (info/=0) error stop "DSYEV failed"
    end subroutine
 
-   ! Full spherical matrices for small molecules only. B is stored once;
-   ! apply the retained metric eigenvectors to the auxiliary RHS each cycle.
+   ! A zero-sized B selects direct contraction in the SCF loop.
    subroutine integrals(orb,aux,xyz,z,s,t,v,b,metric)
       type(shell), intent(in) :: orb(:),aux(:)
       real(dp), intent(in) :: xyz(:,:)
       integer, intent(in) :: z(:)
       real(dp), intent(out) :: s(:,:),t(:,:),v(:,:),b(:,:,:),metric(:,:)
-      real(dp), allocatable :: pair(:,:,:),two(:,:),three(:,:,:)
-      real(dp) :: eig(size(metric,1))
+      real(dp), allocatable :: pair(:,:,:),three(:,:,:)
       integer :: i,j,k,stat,ii,jj,kk
-      do i=1,size(aux)
-         do j=1,i
-            associate (a=>aux(i),d=>aux(j))
-               call metric_block(a%basis,d%basis,a%center,d%center,.true.,two,stat)
-               if (stat/=0) error stop "bad metric block"
-               metric(a%first:a%last,d%first:d%last)=two
-               metric(d%first:d%last,a%first:a%last)=transpose(two)
-            end associate
-         enddo
-      enddo
-      call diagonalize(metric,eig)
-      if (minval(eig)<-1.d-9 .or. maxval(eig)<=1.d-10) error stop "invalid Coulomb metric"
-      do i=1,size(eig)
-         if (eig(i)>1.d-10) then
-            metric(:,i)=metric(:,i)/sqrt(eig(i))
-         else
-            metric(:,i)=0
-         endif
-      enddo
+      call factor_metric(aux,metric)
       do i=1,size(orb)
          do j=1,i
             associate (a=>orb(i),d=>orb(j))
@@ -96,6 +76,7 @@ contains
                      end associate
                   enddo
                enddo
+               if (size(b)==0) cycle
                do k=1,size(aux)
                   associate (q=>aux(k))
                      call three_center_block(a%basis,d%basis,q%basis,a%center,d%center,q%center,.true.,three,stat)
@@ -108,6 +89,89 @@ contains
                enddo
             end associate
          enddo
+      enddo
+   end subroutine
+
+   subroutine factor_metric(aux,metric)
+      type(shell), intent(in) :: aux(:)
+      real(dp), intent(out) :: metric(:,:)
+      real(dp), allocatable :: two(:,:)
+      real(dp) :: eig(size(metric,1))
+      integer :: i,j,stat
+      !$omp parallel do schedule(dynamic) private(j,two,stat)
+      do i=1,size(aux)
+         do j=1,i
+            associate (a=>aux(i),d=>aux(j))
+               call metric_block(a%basis,d%basis,a%center,d%center,.true.,two,stat)
+               if (stat/=0) error stop "bad metric block"
+               metric(a%first:a%last,d%first:d%last)=two
+               metric(d%first:d%last,a%first:a%last)=transpose(two)
+            end associate
+         enddo
+      enddo
+      !$omp end parallel do
+      call diagonalize(metric,eig)
+      if (minval(eig)<-1.d-9 .or. maxval(eig)<=1.d-10) error stop "invalid Coulomb metric"
+      print *, "Coulomb metric rank",count(eig>1.d-10),size(eig)
+      do i=1,size(eig)
+         if (eig(i)>1.d-10) then
+            metric(:,i)=metric(:,i)/sqrt(eig(i))
+         else
+            metric(:,i)=0
+         endif
+      enddo
+   end subroutine
+
+   ! Contract one shell triple at a time. The first pass forms (P|rho).
+   ! The second uses the global metric solution, never a blockwise inverse.
+   subroutine direct_j(orb,aux,density,metric,jmat)
+      type(shell), intent(in) :: orb(:),aux(:)
+      real(dp), intent(in) :: density(:,:),metric(:,:)
+      real(dp), intent(out) :: jmat(:,:)
+      real(dp), allocatable :: block(:,:,:),rhs(:),partial(:,:)
+      integer :: pass,i,j,k,u,v,w,mu,nu,q,stat
+      real(dp) :: value
+      allocate(rhs(size(metric,1)),partial(size(metric,1),size(orb)))
+      partial=0
+      rhs=0
+      jmat=0
+      do pass=1,2
+         ! Each orbital shell owns a column of partial and disjoint rows of J.
+         !$omp parallel do schedule(dynamic) private(j,k,u,v,w,mu,nu,q,stat,value,block)
+         do i=1,size(orb)
+            do j=1,i
+               do k=1,size(aux)
+                  associate(a=>orb(i),b=>orb(j),c=>aux(k))
+                     call three_center_block(a%basis,b%basis,c%basis,a%center,b%center,c%center,.true.,block,stat)
+                     if (stat/=0) error stop "bad direct three-center block"
+                     do w=1,size(block,3)
+                        q=c%first+w-1
+                        do v=1,size(block,2)
+                           nu=b%first+v-1
+                           do u=1,size(block,1)
+                              mu=a%first+u-1
+                              if (mu<nu) cycle
+                              value=block(u,v,w)
+                              if (pass==1) then
+                                 partial(q,i)=partial(q,i)+value*density(mu,nu)*merge(1,2,mu==nu)
+                              else
+                                 jmat(mu,nu)=jmat(mu,nu)+value*rhs(q)
+                              endif
+                           enddo
+                        enddo
+                     enddo
+                  end associate
+               enddo
+            enddo
+         enddo
+         !$omp end parallel do
+         if (pass==1) then
+            rhs=sum(partial,dim=2)
+            rhs=matmul(metric,matmul(transpose(metric),rhs))
+         endif
+      enddo
+      do mu=1,size(jmat,1)
+         jmat(1:mu-1,mu)=jmat(mu,1:mu-1)
       enddo
    end subroutine
 
