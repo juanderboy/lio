@@ -151,8 +151,10 @@ class PointGroup {
                         const std::vector<double>&);
 
   bool operator<(const PointGroup<scalar_type>& T) const;
-  size_t size_in_gpu() const;
-  size_t transient_work_in_gpu() const;
+  size_t size_in_gpu() const { return size_in_gpu(number_of_points); }
+  size_t size_in_gpu(size_t pts) const;
+  size_t transient_work_in_gpu() const { return transient_work_in_gpu(number_of_points); }
+  size_t transient_work_in_gpu(size_t pts) const;
   int elements() const;
 
   bool inGlobal;

@@ -3,12 +3,6 @@
 // spin gradients. grad_s = dF/d(grad rho_s) includes the mixed invariant.
 namespace G2G {
 constexpr double pbe_min = FULL_DOUBLE ? 1e-18 : 1e-12;
-inline bool use_discrete_pbe() {
-  const char *flag = getenv("LIO_PBE_GRAD");
-  return (!flag || (flag[0] == '1' && flag[1] == 0)) &&
-         fortran_vars.iexch == 9 &&
-         !fortran_vars.use_libxc && fortran_vars.fexc==1.0;
-}
 __host__ __device__ inline void pbe_partials(double r,double sigma,double &F,double &dr,double &ds){
    using scalar_type=double;
    double kf=cbrt(CLOSEDPBE_PI32)*cbrt(r);

@@ -269,8 +269,8 @@ int PointGroup<scalar_type>::elements() const {
 }
 
 template <class scalar_type>
-size_t PointGroup<scalar_type>::size_in_gpu() const {
-  const size_t lda_p = static_cast<size_t>(COALESCED_DIMENSION(number_of_points));
+size_t PointGroup<scalar_type>::size_in_gpu(size_t pts) const {
+  const size_t lda_p = static_cast<size_t>(COALESCED_DIMENSION(pts));
   const size_t group_m = static_cast<size_t>(total_functions());
   const size_t single_matrix_elems = lda_p * group_m;
   const bool want_open_gemm =
@@ -292,7 +292,7 @@ size_t PointGroup<scalar_type>::size_in_gpu() const {
   }
 
   // Quadrature point weights (uploaded once per group).
-  total_bytes += static_cast<size_t>(number_of_points) * sizeof(scalar_type);
+  total_bytes += pts * sizeof(scalar_type);
 
   // Gather/scatter index tables (rmm_bigs_gpu, rmm_rows_gpu, rmm_cols_gpu).
   // Use rmm_bigs.size() once compute_indexes() has run, else exact upper bound.
@@ -320,9 +320,8 @@ size_t PointGroup<scalar_type>::size_in_gpu() const {
 }
 
 template <class scalar_type>
-size_t PointGroup<scalar_type>::transient_work_in_gpu() const {
-  const size_t pts = static_cast<size_t>(number_of_points);
-  const size_t lda_p = static_cast<size_t>(COALESCED_DIMENSION(number_of_points));
+size_t PointGroup<scalar_type>::transient_work_in_gpu(size_t pts) const {
+  const size_t lda_p = static_cast<size_t>(COALESCED_DIMENSION(pts));
   const size_t group_m = static_cast<size_t>(total_functions());
   const size_t single_matrix_bytes = lda_p * group_m * sizeof(scalar_type);
   const bool want_open_gemm =
@@ -386,7 +385,7 @@ size_t PointGroup<scalar_type>::transient_work_in_gpu() const {
   }
 
   // Peak during solve_closed / solve_opened (including non-cached group arrays).
-  const size_t group_resident = size_in_gpu();
+  const size_t group_resident = size_in_gpu(pts);
   const size_t solve_peak =
       group_resident + scratch_bytes + forces_bytes + becke_bytes;
   // Also account for compute_functions peak + already-allocated shared scratch

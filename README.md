@@ -25,6 +25,53 @@ also require memory.
 Rebuild LIO before using the new default. Older versions treat `-2`
 like `-1`. Check the input summary and the verbose GPU cache budget.
 
+### Adaptive GPU point blocking
+
+Rebuild the GPU library. To override the default, set `LIO_XC_BLOCK_POINTS` in the environment
+of LIOsolo or Sander. The setting is read on each partition rebuild.
+
+- `0` or an empty value keeps the original partition.
+- Unset or `auto` (default) enables selective blocking for internal pure PBE with the
+  analytic gradient enabled. Other functionals and the legacy gradient
+  keep the original partition in this mode.
+- A positive multiple of 32, at least 256, sets a manual point limit
+  for all GPU groups. For example, `16384` is useful for comparisons.
+
+Automatic mode queries the least free GPU after trimming unused pool
+blocks. It subtracts the global XC buffers, the cuSOLVER workspace and
+384 MiB of headroom. Only GPU groups whose estimated working set exceeds
+60% of this usable memory are split. The estimate includes local basis
+and density storage, analytic PBE projections and Becke weight derivatives.
+For each oversized group, the code targets at most 25% per tile, choosing
+a power-of-two point limit starting at 256 and balancing the final tiles.
+If the smallest limit exceeds the target but fits the 60% threshold, it
+is used as a fallback. Insufficient space even at that limit raises an
+error. These experimental thresholds do not guarantee that the entire
+calculation fits in VRAM. Other allocations can change during a step.
+
+Verbose output shows usable MiB and the group counts before and after
+blocking. Each automatic split also reports the original point count,
+local basis size, estimated MiB and chosen point limit. With no splits,
+the existing cache budget is preserved. When automatic blocking occurs,
+the budget reserves the estimated analytic workspace of the largest
+remaining group as well.
+
+The split takes place after basis screening and Becke weighting. Each
+block keeps the original local basis, nuclei and weighted points. CPU
+groups and the TD group merge path are unchanged. Smaller blocks reduce
+temporary storage but duplicate group metadata and can increase launch
+overhead. The persistent cache still follows `free_global_memory`.
+For a low-memory baseline, set that namelist value to `0` and measure
+peak GPU usage through the force evaluation.
+
+Blocking changes the summation order in both Fock and force assembly.
+Check SCF convergence, energies and forces for your system before using
+it for dynamics. The experimental scope is ground-state PBE on CUDA.
+Run `python3 test/test_xc_blocks.py` with the GPU build environment active
+to compare closed- and open-shell gradients. The standalone host test
+`test/test_xc_block_policy.cpp` checks the decision thresholds with a
+C++11 compiler and requires no GPU.
+
 ## Integration grids
 
 Both SCF grid settings default to level 3. All atoms use 50 Lebedev

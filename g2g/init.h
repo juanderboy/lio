@@ -2,6 +2,7 @@
 #define __INIT_H__
 
 #include "matrix.h"
+#include <cstdlib>
 
 #if USE_LIBINT
 #include <unordered_map>
@@ -109,6 +110,13 @@ struct CDFTVars {
 };
 
 extern FortranVars fortran_vars;
+
+inline bool use_discrete_pbe() {
+  const char *flag = std::getenv("LIO_PBE_GRAD");
+  return (!flag || (flag[0] == '1' && flag[1] == 0)) &&
+         fortran_vars.iexch == 9 &&
+         !fortran_vars.use_libxc && fortran_vars.fexc==1.0;
+}
 extern CDFTVars    cdft_vars;
 
 extern uint max_function_exponent;

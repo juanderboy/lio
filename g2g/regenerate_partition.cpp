@@ -1,6 +1,7 @@
 /* includes */
 #include <algorithm>
 #include <iostream>
+#include <string>
 #include <limits>
 #include <vector>
 #include <fstream>
@@ -14,6 +15,8 @@
 #include "init.h"
 #include "matrix.h"
 #include "partition.h"
+#include "xc_block_policy.h"
+#include <stdexcept>
 
 using namespace std;
 using namespace G2G;
@@ -23,6 +26,106 @@ extern "C" size_t g2g_gpu_dsyevd_workspace_bytes(int n);
 /************************************************************
  * Construct partition
  ************************************************************/
+
+#if GPU_KERNELS
+namespace {
+using XcGroup = PointGroup<base_scalar_type>;
+
+uint xc_block_points(bool& automatic) {
+  const char* value = std::getenv("LIO_XC_BLOCK_POINTS");
+  if (!value) value = "auto";
+  if (!*value || std::string(value) == "0") return 0;
+  if (std::string(value) == "auto") {
+    automatic = true;
+    return 0;
+  }
+  char* end = nullptr;
+  errno = 0;
+  const unsigned long limit = std::strtoul(value, &end, 10);
+  if (errno || *end || value[0] < '0' || value[0] > '9' ||
+      limit < 256 || limit > INT_MAX || limit % 32) {
+    std::fprintf(stderr, "LIO_XC_BLOCK_POINTS must be auto, 0 or a multiple of 32 >= 256.\n");
+    std::exit(EXIT_FAILURE);
+  }
+  return static_cast<uint>(limit);
+}
+
+// Add the analytic workspace retained alongside the basis and density
+// scratch. See cuda/pbe_gradient.h. This is a conservative estimate, not
+// a measurement of physical residency or a guarantee against allocation failure.
+size_t xc_peak(const XcGroup& g, size_t pts) {
+  const size_t m = g.total_functions(), n = g.total_nucleii();
+  const size_t atoms = fortran_vars.atoms;
+  const size_t spins = fortran_vars.OPEN ? 2 : 1;
+  const size_t rect = COALESCED_DIMENSION(pts) * m;
+  const size_t extra = fortran_vars.OPEN && m > 32 ? 0 : spins * m * m;
+  const size_t orbital = (extra + 3 * spins * rect) * sizeof(base_scalar_type);
+  const size_t weights = (7 * (n + 1) * pts + 2 * n * n) * sizeof(double);
+  // Double-aligned GridSite and GridSample, two index arrays, F, out and rho.
+  const size_t io = (5 * atoms + 6 * pts) * sizeof(double) +
+                    (m + n) * sizeof(uint) +
+                    ((spins + 1) * pts + 3 * atoms) * sizeof(base_scalar_type);
+  return g.transient_work_in_gpu(pts) + max(orbital, weights) + io;
+}
+
+size_t xc_available(size_t reserved) {
+  // Group-to-device assignment happens later. Use the least free device.
+  size_t free_bytes = numeric_limits<size_t>::max();
+  for (int device = 0; device < G2G::gpu_threads; ++device)
+    free_bytes = min(free_bytes, GlobalMemoryPool::getActualFreeVRAM(device));
+  reserved += 384ULL * 1024 * 1024;  // Same cushion as the cache on >=3 GiB GPUs.
+  if (free_bytes <= reserved)
+    throw runtime_error("XC auto: insufficient free GPU memory after reserves");
+  return free_bytes - reserved;
+}
+
+// Split only after screening and Becke weighting. Keep the parent basis and
+// nuclear maps even for the last tile. No tile undergoes a second point cutoff.
+void block_xc_groups(vector<XcGroup*>& groups, uint manual, size_t available) {
+  vector<XcGroup*> tiles;
+  for (auto* parent : groups) {
+    const uint count = parent->number_of_points;
+    uint limit = manual;
+    if (available && parent->is_big_group()) {
+      auto bytes = [parent](uint pts) { return xc_peak(*parent, pts); };
+      limit = xc_auto_limit(count, available, bytes);
+      if (!limit)
+        throw runtime_error("XC auto: minimum tile exceeds GPU workspace budget");
+      if (limit < count && verbose > 0)
+        printf("  XC auto split: %u points, %u functions, %.1f MiB, limit %u\n",
+               count, parent->total_functions(), bytes(count) / 1048576.0, limit);
+    }
+    if (!parent->is_big_group() || count <= limit) {
+      tiles.push_back(parent);
+      continue;
+    }
+    assert(count == parent->points.size());
+    const uint blocks = 1 + (count - 1) / limit;
+    // Balance the tail so a single extra point does not create a tiny GEMM.
+    uint offset = 0;
+    for (uint i = 0; i < blocks; ++i) {
+      const uint length = count / blocks + (i < count % blocks);
+      auto* tile = new PointGroupGPU<base_scalar_type>();
+      tile->s_functions = parent->s_functions;
+      tile->p_functions = parent->p_functions;
+      tile->d_functions = parent->d_functions;
+      tile->func2global_nuc = parent->func2global_nuc;
+      tile->func2local_nuc = parent->func2local_nuc;
+      tile->local2global_func = parent->local2global_func;
+      tile->local2global_nuc = parent->local2global_nuc;
+      tile->points.assign(parent->points.begin() + offset,
+                          parent->points.begin() + offset + length);
+      tile->number_of_points = length;
+      tiles.push_back(tile);
+      offset += length;
+    }
+    assert(offset == count);
+    delete parent;
+  }
+  groups.swap(tiles);
+}
+}  // namespace
+#endif
 
 // Sorting the cubes in increasing order of size in bytes in GPU.
 template <typename T>
@@ -674,6 +777,35 @@ void Partition::regenerate(void) {
   sort(spheres.begin(), spheres.end(), Sorter());
   sort(cubes.begin(), cubes.end(), Sorter());
 
+  const size_t m_sz = static_cast<size_t>(fortran_vars.m);
+  const size_t rmm_global_elems = m_sz * (m_sz + 1) / 2;
+  const size_t global_xc_bufs =
+      (fortran_vars.OPEN ? 4u : 2u) * rmm_global_elems * sizeof(double) +
+      ((fortran_vars.OPEN && fortran_vars.gga) ? (32ULL * 1024 * 1024) : 0u);
+  const size_t dsyevd_ws =
+      g2g_gpu_dsyevd_workspace_bytes(static_cast<int>(fortran_vars.m));
+#if GPU_KERNELS
+  bool automatic = false;
+  const uint limit = xc_block_points(automatic);
+  automatic = automatic && fortran_vars.gga && use_discrete_pbe();
+  bool auto_split = false;
+  if ((limit || automatic) && !td_merge_groups && G2G::gpu_threads > 0) {
+    const size_t before = cubes.size() + spheres.size();
+    const size_t available = automatic ? xc_available(global_xc_bufs + dsyevd_ws) : 0;
+    block_xc_groups(cubes, limit, available);
+    block_xc_groups(spheres, limit, available);
+    const size_t after = cubes.size() + spheres.size();
+    auto_split = automatic && after > before;
+    if (verbose > 0) {
+      if (automatic)
+        printf("  XC auto: usable %.1f MiB, groups: %zu -> %zu\n",
+               available / 1048576.0, before, after);
+      else
+        printf("  XC point limit: %u, groups: %zu -> %zu\n", limit, before, after);
+    }
+  }
+#endif
+
   // Build local->global index maps BEFORE sizing the GPU memory pool so
   // size_in_gpu() / transient_work_in_gpu() know exact rmm_bigs sizes.
   for (uint i = 0; i < cubes.size(); i++) {
@@ -689,30 +821,20 @@ void Partition::regenerate(void) {
   size_t total_cache_need = 0;
   size_t max_group_transient = 0;
   uint gpu_group_count = 0;
-  for (uint i = 0; i < cubes.size(); i++) {
-    if (cubes[i]->is_big_group()) {
-      total_cache_need += cubes[i]->size_in_gpu();
-      max_group_transient =
-          max(max_group_transient, cubes[i]->transient_work_in_gpu());
-      gpu_group_count++;
-    }
-  }
-  for (uint i = 0; i < spheres.size(); i++) {
-    if (spheres[i]->is_big_group()) {
-      total_cache_need += spheres[i]->size_in_gpu();
-      max_group_transient =
-          max(max_group_transient, spheres[i]->transient_work_in_gpu());
-      gpu_group_count++;
+  for (const auto* groups : {&cubes, &spheres}) {
+    for (const auto* group : *groups) {
+      if (!group->is_big_group()) continue;
+      total_cache_need += group->size_in_gpu();
+      size_t peak = group->transient_work_in_gpu();
+#if GPU_KERNELS
+      // Preserve the original cache policy when the partition is unchanged.
+      if (auto_split) peak = xc_peak(*group, group->number_of_points);
+#endif
+      max_group_transient = max(max_group_transient, peak);
+      ++gpu_group_count;
     }
   }
 
-  const size_t m_sz = static_cast<size_t>(fortran_vars.m);
-  const size_t rmm_global_elems = m_sz * (m_sz + 1) / 2;
-  const size_t global_xc_bufs =
-      (fortran_vars.OPEN ? 4u : 2u) * rmm_global_elems * sizeof(double) +
-      ((fortran_vars.OPEN && fortran_vars.gga) ? (32ULL * 1024 * 1024) : 0u);
-  const size_t dsyevd_ws =
-      g2g_gpu_dsyevd_workspace_bytes(static_cast<int>(fortran_vars.m));
   const size_t runtime_headroom = max_group_transient + dsyevd_ws;
 
   GlobalMemoryPool::init(G2G::free_global_memory, total_cache_need,

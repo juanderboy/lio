@@ -2,6 +2,7 @@
 from pathlib import Path
 import math
 import os
+import re
 import subprocess
 import tempfile
 
@@ -23,7 +24,7 @@ OXYGEN_FD = [0.0023816025, 0.002678723, 0.0057975986,
              -0.0023813268, -0.002678723, -0.005798451]
 
 
-def run_case(name, xyz, spin, reference, explicit=False):
+def run_case(name, xyz, spin, reference, explicit=False, block_points=None):
     exe = Path(os.environ["LIOHOME"]).resolve() / "liosolo" / "liosolo"
     with tempfile.TemporaryDirectory(prefix="lio_pbe_") as work:
         path = Path(work)
@@ -41,6 +42,9 @@ def run_case(name, xyz, spin, reference, explicit=False):
 """)
         env = os.environ.copy()
         env.pop("LIO_PBE_GRAD", None)
+        env.pop("LIO_XC_BLOCK_POINTS", None)
+        if block_points is not None:
+            env["LIO_XC_BLOCK_POINTS"] = str(block_points)
         if explicit:
             env["LIO_PBE_GRAD"] = "1"
         result = subprocess.run(
@@ -49,6 +53,20 @@ def run_case(name, xyz, spin, reference, explicit=False):
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
         if result.returncode or "Convergence achieved" not in result.stdout:
             raise RuntimeError(f"{name} failed\n{result.stdout[-2000:]}")
+        if block_points in (None, "auto"):
+            counts = re.findall(r"XC auto: usable [0-9.]+ MiB, groups: (\d+) -> (\d+)",
+                                result.stdout)
+            if not counts or any(before != after for before, after in counts):
+                raise AssertionError(f"{name} unexpected automatic partition")
+        elif block_points == 0:
+            if "XC auto:" in result.stdout or "XC point limit:" in result.stdout:
+                raise AssertionError(f"{name} did not disable blocking")
+        elif block_points:
+            counts = re.findall(r"XC point limit: (\d+), groups: (\d+) -> (\d+)",
+                                result.stdout)
+            if not any(int(cap) == block_points and int(new) > int(old)
+                       for cap, old, new in counts):
+                raise AssertionError(f"{name} did not split any GPU groups")
         values = [float(x) for row in (path / "forces").read_text().splitlines()
                   for x in row.split()[1:]]
         if len(values) != len(reference) or not all(map(math.isfinite, values)):
