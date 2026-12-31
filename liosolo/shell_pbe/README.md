@@ -35,6 +35,32 @@ their gradients, J, XC potential and XC energy at fixed density. Then the
 two programs iterate independently. The comparison uses the same finite grid
 to isolate implementation errors. It does not establish grid convergence.
 
+## Spherical screening on the native grid
+
+Use the second executable argument `screen` after `fixed` or `scf` to select
+shells before evaluating AOs. The dense path remains the reference. The G2G
+selector uses 8-bohr cubes, inner spheres covering the innermost 60% of radial
+shells (rounded up), and the shared s/p/d criterion with cutoff 10.
+For higher angular momenta, the outer radius bounds each normalized AO
+and its first spatial derivatives by exp(-16) beyond the sphere. A retained
+shell contributes its center to the local Becke list, even if all other
+shells on that atom were excluded. The bound applies to the higher-l AO
+mask only. Changes in Becke weights and s/p/d screening also affect XC.
+
+The screening test compares fixed-density quantities and independent SCFs
+against the dense native grid. PySCF checks the actual values and derivatives
+on the screened grid. FeOH is a neutral sextet test geometry.
+
+```sh
+export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
+python3 test/check_shell_screen.py liosolo/shell_pbe/shell_pbe
+python3 test/check_shell_screen.py liosolo/shell_pbe/shell_pbe --basis def2-tzvp
+```
+
+In screened fixed mode, `mask.bin` contains one signed byte per shell and
+point, shell index varying fastest (1 active, 0 skipped). The AO arrays are
+still dense. This path does not extend the legacy Cartesian driver or CUDA.
+
 ## Input and output
 
 Run in a fresh working directory with the argument `fixed` or `scf`.

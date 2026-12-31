@@ -9,7 +9,7 @@ module shell_model
    type shell
       type(contracted_shell) :: basis
       real(dp) :: center(3)
-      integer :: first,last
+      integer :: first,last,atom
    end type
 contains
    subroutine enumerate(space,z,xyz,list)
@@ -30,6 +30,7 @@ contains
             do j=1,size(items)
                k=k+1
                list(k)%basis=items(j)
+               list(k)%atom=i-1
                list(k)%center=xyz(:,i)
                list(k)%first=offset
                offset=offset+(2*items(j)%l+1)*size(items(j)%coefficients,2)
@@ -110,8 +111,26 @@ contains
       enddo
    end subroutine
 
+   subroutine shell_bounds(orb,bounds)
+      type(shell), intent(in) :: orb(:)
+      real(dp), intent(out) :: bounds(:,:)
+      real(dp), allocatable :: coef(:,:),tr(:,:)
+      integer :: i,stat
+      do i=1,size(orb)
+         associate(sh=>orb(i)%basis)
+            call normalized_contractions(sh,coef,stat)
+            if (stat/=0) error stop "invalid screening shell"
+            tr=cartesian_to_spherical(sh%l)
+            bounds(:,i)=[minval(sh%exponents),maxval(sh%exponents), &
+                         maxval(sum(abs(coef),dim=1))*maxval(sum(abs(tr),dim=1))]
+         end associate
+      enddo
+   end subroutine
+
    ! Monomial derivatives are evaluated without division, including on axes.
-   subroutine grid_values(orb,points,ao)
+   subroutine grid_values(orb,points,ao,mask)
+      use iso_c_binding, only: c_signed_char
+      integer(c_signed_char), intent(in) :: mask(:,:)
       type(shell), intent(in) :: orb(:)
       real(dp), intent(in) :: points(:,:)
       real(dp), intent(out) :: ao(:,:,0:)
@@ -127,6 +146,12 @@ contains
             tr=cartesian_to_spherical(sh%l)
             allocate(pol(size(tr,1),0:3))
             do j=1,size(points,2)
+               if (size(mask,1)>0) then
+                  if (mask(i,j)==0) then
+                     ao(j,orb(i)%first:orb(i)%last,:)=0.d0
+                     cycle
+                  endif
+               endif
                r=points(:,j)-orb(i)%center
                rr=dot_product(r,r)
                g=exp(-rr*sh%exponents)

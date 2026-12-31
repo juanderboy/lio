@@ -12,9 +12,9 @@ ORBITAL = "def2-svp"
 AUX = "def2-universal-jfit"
 
 
-def setup(folder, mol, mf, dm, native):
+def setup(folder, mol, mf, dm, native, orbital=ORBITAL):
     z = mol.atom_charges()
-    basis = "".join("gaussian\n"+block(i, ORBITAL)+block(i, AUX) for i in sorted(set(z)))
+    basis = "".join("gaussian\n"+block(i, orbital)+block(i, AUX) for i in sorted(set(z)))
     (folder/"basis").write_text(basis+"endbasis\n")
     with (folder/"geometry").open("w") as f:
         print(mol.natm, 0 if native else len(mf.grids.weights), *mol.nelec, file=f)
@@ -27,8 +27,8 @@ def setup(folder, mol, mf, dm, native):
         dm.transpose(0,2,1).tofile(f)
 
 
-def execute(folder, exe, mode, n, ng):
-    result = subprocess.run([exe, mode], cwd=folder, text=True, capture_output=True)
+def execute(folder, exe, mode, n, ng, screen=False):
+    result = subprocess.run([exe, mode] + (["screen"] if screen else []), cwd=folder, text=True, capture_output=True)
     if result.returncode:
         raise RuntimeError(result.stdout[-1500:]+result.stderr[-1500:])
     print(mode, result.stdout.splitlines()[-1], flush=True)

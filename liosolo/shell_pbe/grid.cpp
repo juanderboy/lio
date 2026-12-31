@@ -1,4 +1,4 @@
-// Dense reference for G2G level 3. Keep all centers in the Becke partition.
+#include "shell_screen.h"
 #include <cmath>
 #include <vector>
 #include "cpu/cpu_kernels.h"
@@ -7,7 +7,10 @@
 extern "C" void shell_grid3(int n, const int* z, const double* xyz,
                             const int* nr, const double* rm, const double* e50,
                             const double* w50, const double* e194, const double* w194,
-                            int capacity, double* points, double* weights, int* count) {
+                            int capacity, double* points, double* weights, int* count,
+                            int ns, const int* atom, const int* ell,
+                            const double* bounds, signed char* mask) {
+  G2G::ShellScreen screen(n, xyz, ns, atom, ell, bounds);
   std::vector<unsigned> ids(n);
   std::vector<double> x(n), y(n), zz(n), radius(n), distances(n * n);
   for (int i = 0; i < n; ++i) {
@@ -30,6 +33,9 @@ extern "C" void shell_grid3(int n, const int* z, const double* xyz,
   for (int i = 0; i < n; ++i) {
     const int shells = 2 * nr[z[i]];
     const double dt = std::acos(-1.) / (shells + 1);
+    const int first = shells - int(std::ceil(0.6 * shells)) + 1;
+    const double u0 = std::cos(dt * first);
+    const double sphere_radius = radius[i] * (1 + u0) / (1 - u0);
     for (int s = 1; s <= shells; ++s) {
       const double t = dt * s, u = std::cos(t);
       const double r = radius[i] * (1 + u) / (1 - u);
@@ -43,15 +49,21 @@ extern "C" void shell_grid3(int n, const int* z, const double* xyz,
         };
         double px = x[i] + r * direction(0), py = y[i] + r * direction(1);
         double pz = zz[i] + r * direction(2);
+        const auto* group = ns ? screen.select({px, py, pz}, s >= first ? i : -1,
+                                               sphere_radius) : nullptr;
+        if (ns && (!group || group->centers.empty())) continue;
+        const auto& local = ns ? group->centers : ids;
+        const bool home = !ns || std::binary_search(local.begin(), local.end(), i);
         double becke = G2G::cpu_becke_weight_for_point(
-            px, py, pz, i, ids.data(), n, x.data(), y.data(), zz.data(),
-            radius.data(), distances.data(), n, true);
+            px, py, pz, i, local.data(), local.size(), x.data(), y.data(), zz.data(),
+            radius.data(), distances.data(), n, home);
         double weight = wr * (size == 590 ? G2G::kLebedev590[j][3] : w[j]) * becke;
         if (weight == 0.) continue;
         if (k >= capacity) {
           *count = -1;
           return;
         }
+        if (ns) std::copy(group->active.begin(), group->active.end(), mask + size_t(k)*ns);
         points[3 * k] = px;
         points[3 * k + 1] = py;
         points[3 * k + 2] = pz;

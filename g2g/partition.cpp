@@ -1,3 +1,4 @@
+#include "shell_screen.h"
 #include <iostream>
 #include <limits>
 #include <fstream>
@@ -224,30 +225,8 @@ template <class scalar_type>
 bool PointGroup<scalar_type>::is_significative(FunctionType type,
                                                double exponent, double coeff,
                                                double d2) {
-  switch (type) {
-    case FUNCTION_S:
-      return (exponent * d2 <
-              max_function_exponent - log(pow((2. * exponent / M_PI), 3)) / 4);
-      break;
-    default: {
-      double x = 1;
-      double delta;
-      double e = 0.1;
-      double factor = pow((2.0 * exponent / M_PI), 3);
-      factor = sqrt(factor * 4.0 * exponent);
-      double norm = (type == FUNCTION_P ? sqrt(factor) : abs(factor));
-      int iters = 0;
-      do {
-        double div = (type == FUNCTION_P ? log(x) : 2 * log(x));
-        double x1 = sqrt((max_function_exponent - log(norm) + div) / exponent);
-        delta = abs(x - x1);
-        x = x1;
-        // Cap iterations: the fixed-point normally converges in a few steps;
-        // the bound only guards a pathological non-converging input.
-      } while (delta > e && ++iters < 1000);
-      return (sqrt(d2) < x);
-    } break;
-  }
+  return spd_significant(type == FUNCTION_S ? 0 : type == FUNCTION_P ? 1 : 2,
+                         exponent, d2, max_function_exponent);
 }
 
 template <class scalar_type>
