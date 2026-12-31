@@ -1,6 +1,9 @@
 # Analytic gradients of the PBE quadrature
 
-Set `LIO_PBE_GRAD=1` at runtime to enable the experimental gradient. Leaving the variable unset or assigning any other value keeps the original behavior. The option applies to LIO's internal pure PBE functional in restricted and unrestricted calculations on CPU and CUDA. It excludes PBE0, Libxc and other functionals. Local tests cover grid 3/3 in double and mixed precision. Short Sander pilots have run successfully. Long QM/MM trajectories still need validation.
+The analytic quadrature gradient is active by default. An unset
+`LIO_PBE_GRAD` and `LIO_PBE_GRAD=1` select the same implementation.
+Set `LIO_PBE_GRAD=0` to restore the original gradient. Other explicit
+values retain the legacy behavior. The option applies to LIO's internal pure PBE functional in restricted and unrestricted calculations on CPU and CUDA. It excludes PBE0, Libxc and other functionals. Level 3 now prunes inner shells. Use level 34 for the unpruned Fe-selective grid or 33 for uniform 194 directions. Short Sander pilots have run successfully. Long QM/MM trajectories still need validation.
 
 After compiling LIO and activating its environment, compare both paths in separate directories with identical inputs. Run the following command for the new gradient and repeat with `LIO_PBE_GRAD=0` for the original gradient.
 

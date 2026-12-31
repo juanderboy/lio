@@ -1,4 +1,4 @@
-"""Regression for the optional discrete PBE gradient. Run after sourcing liohome.sh."""
+"""Regression for the default discrete PBE gradient. Run after sourcing liohome.sh."""
 from pathlib import Path
 import math
 import os
@@ -23,13 +23,13 @@ OXYGEN_FD = [0.0023816025, 0.002678723, 0.0057975986,
              -0.0023813268, -0.002678723, -0.005798451]
 
 
-def run_case(name, xyz, spin, reference):
+def run_case(name, xyz, spin, reference, explicit=False):
     exe = Path(os.environ["LIOHOME"]).resolve() / "liosolo" / "liosolo"
     with tempfile.TemporaryDirectory(prefix="lio_pbe_") as work:
         path = Path(work)
         (path / "geom.xyz").write_text(xyz)
         (path / "lio.in").write_text(f"""&lio
- gpu_level=4, igrid=3, igrid2=3, told=1.d-6,
+ gpu_level=4, {"igrid=3, igrid2=3," if explicit else ""} told=1.d-6,
  natom={len(xyz.splitlines())}, charge=0, writeforces=t,
  Open={'t' if spin is not None else 'f'}, Nunp={spin or 0},
  int_basis=t, basis_set="TZVP", little_cube_size=15.5,
@@ -39,9 +39,13 @@ def run_case(name, xyz, spin, reference):
  ndyn_steps=0, edyn_steps=0,
 &end
 """)
+        env = os.environ.copy()
+        env.pop("LIO_PBE_GRAD", None)
+        if explicit:
+            env["LIO_PBE_GRAD"] = "1"
         result = subprocess.run(
             [exe, "-i", "lio.in", "-c", "geom.xyz", "-v"], cwd=work,
-            env=dict(os.environ, LIO_PBE_GRAD="1"), text=True,
+            env=env, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
         if result.returncode or "Convergence achieved" not in result.stdout:
             raise RuntimeError(f"{name} failed\n{result.stdout[-2000:]}")
@@ -54,9 +58,13 @@ def run_case(name, xyz, spin, reference):
         # Allows mixed precision and the standard six-decimal force file.
         if error > 1e-5:
             raise AssertionError(f"{name} exceeds tolerance")
+        return values
 
 
 if __name__ == "__main__":
-    run_case("restricted water", WATER, None, WATER_FD)
+    default = run_case("restricted water", WATER, None, WATER_FD)
+    explicit = run_case("explicit water", WATER, None, WATER_FD, explicit=True)
+    if max(abs(a-b) for a, b in zip(default, explicit)) > 2e-6:
+        raise AssertionError("implicit and explicit defaults disagree")
     run_case("unrestricted water", WATER, 0, WATER_FD)
     run_case("triplet oxygen", OXYGEN, 2, OXYGEN_FD)

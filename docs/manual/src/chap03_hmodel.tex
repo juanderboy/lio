@@ -80,8 +80,10 @@
       \\
    
       iGrid & $ integer = 3 $ \\
-      & Grid for SCF iterations. Level 3 uses 590 Lebedev directions
-      per shell on Fe and 194 elsewhere. Level 33 uses the same radii
+      & Grid for SCF iterations. Level 3 uses 50 Lebedev directions
+      below 0.20 angstrom on all atoms. Other shells use 590 directions
+      on Fe and 194 elsewhere. Level 34 uses 590/194 at all radii.
+      Level 33 uses the same radii
       with 194 directions everywhere. Levels 0, 1, 2 and 4 are unchanged.\\
       \\
       iGrid2 & $ integer = 3 $ \\

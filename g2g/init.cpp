@@ -344,26 +344,32 @@ extern "C" void g2g_deinit_(void) {
 //============================================================================================================
 // Point::point indexes the same weight table in the energy and in both
 // analytic gradient backends. Append Fe directions after the native rule.
-static void install_iron_grid() {
+static void install_level_three_grid(bool prune) {
   static_assert(sizeof(kLebedev590) / sizeof(kLebedev590[0]) ==
                     MIXED_GRID_SIZE - BIG_GRID_SIZE,
                 "Unexpected angular grid size");
-  static double directions[3 * MIXED_GRID_SIZE];
-  static double weights[MIXED_GRID_SIZE];
+  // Keep each rule contiguous so Point::point identifies its raw weight
+  // even after partitioning and sorting on either backend.
+  static double directions[3 * PRUNED_GRID_SIZE];
+  static double weights[PRUNED_GRID_SIZE];
   auto& v = fortran_vars;
-  for (int i = 0; i < BIG_GRID_SIZE; ++i) {
-    weights[i] = v.wang3(i);
-    for (int j = 0; j < 3; ++j) directions[j * MIXED_GRID_SIZE + i] = v.e3(i, j);
+  v.grid_size = prune ? PRUNED_GRID_SIZE : MIXED_GRID_SIZE;
+  for (int i = 0; i < v.grid_size; ++i) {
+    if (i < BIG_GRID_SIZE) {
+      weights[i] = v.wang3(i);
+      for (int j = 0; j < 3; ++j) directions[j * v.grid_size + i] = v.e3(i, j);
+    } else if (i < MIXED_GRID_SIZE) {
+      const auto& row = kLebedev590[i - BIG_GRID_SIZE];
+      weights[i] = row[3];
+      for (int j = 0; j < 3; ++j) directions[j * v.grid_size + i] = row[j];
+    } else {
+      const int k = i - MIXED_GRID_SIZE;
+      weights[i] = v.wang1(k);
+      for (int j = 0; j < 3; ++j) directions[j * v.grid_size + i] = v.e1(k, j);
+    }
   }
-  for (int i = BIG_GRID_SIZE; i < MIXED_GRID_SIZE; ++i) {
-    const auto& row = kLebedev590[i - BIG_GRID_SIZE];
-    weights[i] = row[3];
-    for (int j = 0; j < 3; ++j) directions[j * MIXED_GRID_SIZE + i] = row[j];
-  }
-  v.grid_size = MIXED_GRID_SIZE;
-  v.e = FortranMatrix<double>(directions, MIXED_GRID_SIZE, 3,
-                              MIXED_GRID_SIZE);
-  v.wang = FortranMatrix<double>(weights, MIXED_GRID_SIZE, 1, MIXED_GRID_SIZE);
+  v.e = FortranMatrix<double>(directions, v.grid_size, 3, v.grid_size);
+  v.wang = FortranMatrix<double>(weights, v.grid_size, 1, v.grid_size);
 }
 
 void compute_new_grid(const unsigned int grid_type) {
@@ -400,6 +406,7 @@ void compute_new_grid(const unsigned int grid_type) {
       }
       break;
     case 3:
+    case 34:  // Unpruned Fe-selective rule.
     case 33:  // Legacy level 3 with 194 directions on every atom.
       fortran_vars.grid_type = BIG_GRID;
       fortran_vars.grid_size = BIG_GRID_SIZE;
@@ -427,13 +434,8 @@ void compute_new_grid(const unsigned int grid_type) {
       break;
   }
 
-  if (grid_type == 3) {
-    for (uint i = 0; i < fortran_vars.atoms; ++i) {
-      if (fortran_vars.atom_Z(i) == 26) {
-        install_iron_grid();
-        break;
-      }
-    }
+  if (grid_type == 3 || grid_type == 34) {
+    install_level_three_grid(grid_type == 3);
   }
 
   Timer t_grilla;

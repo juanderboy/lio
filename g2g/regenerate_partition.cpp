@@ -476,10 +476,12 @@ void Partition::regenerate(void) {
   // Computa las posiciones de los puntos (y los guarda).
   for (uint atom = 0; atom < fortran_vars.atoms; atom++) {
     uint atom_shells = fortran_vars.shells(atom);
-    const bool mixed = fortran_vars.grid_size == MIXED_GRID_SIZE;
+    const bool prune = fortran_vars.grid_size == PRUNED_GRID_SIZE;
+    const bool mixed = prune || fortran_vars.grid_size == MIXED_GRID_SIZE;
     const bool iron = mixed && fortran_vars.atom_Z(atom) == 26;
-    const uint first = iron ? BIG_GRID_SIZE : 0;
-    const uint end = mixed && !iron ? BIG_GRID_SIZE : fortran_vars.grid_size;
+    const uint outer_first = iron ? BIG_GRID_SIZE : 0;
+    const uint outer_end = mixed ? (iron ? MIXED_GRID_SIZE : BIG_GRID_SIZE)
+                                 : fortran_vars.grid_size;
     const double3& atom_position(fortran_vars.atom_positions(atom));
 
     double t0 = M_PI / (atom_shells + 1);
@@ -492,6 +494,10 @@ void Partition::regenerate(void) {
       double r1 = rm * (1.0 + x) / (1.0 - x);
       double wrad = w * (r1 * r1) * rm * 2.0 / ((1.0 - x) * (1.0 - x));
 
+      constexpr double bohr_to_angstrom = 0.529177210903;
+      const bool inner = prune && r1 * bohr_to_angstrom < 0.20;
+      const uint first = inner ? MIXED_GRID_SIZE : outer_first;
+      const uint end = inner ? PRUNED_GRID_SIZE : outer_end;
       for (uint point = first; point < end; ++point) {
         double3 rel_point_position =
             make_double3(fortran_vars.e(point, 0), fortran_vars.e(point, 1),

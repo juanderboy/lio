@@ -7,10 +7,18 @@ LIO Project
 
 ## Integration grids
 
-Both SCF grid settings now default to level 3. Each radial shell uses 590
-Lebedev directions on Fe (atomic number 26) and 194 on every other element.
-The angular rule applies independently of the optional analytic PBE gradient.
+Both SCF grid settings default to level 3. All atoms use 50 Lebedev
+directions on shells with radius strictly below 0.20 angstrom. At and
+above that radius, Fe (Z = 26) uses 590 directions and other atoms use
+194. Pruning leaves the radii and radial weights unchanged.
 
+Mixed precision remains the default build configuration. Analytic
+quadrature gradients are now the default for internal pure PBE on CPU
+and CUDA, including open shells. Set `LIO_PBE_GRAD=0` to use the previous
+gradient independently of the grid. PBE0 and Libxc are unaffected by
+the gradient switch.
+
+- Set `igrid=34, igrid2=34` for unpruned 590/194 shells (previous level 3).
 - Set `igrid=2, igrid2=2` to reproduce the previous input defaults.
 - Set `igrid=33, igrid2=33` for the previous level 3 radial grid with
   194 directions everywhere.
