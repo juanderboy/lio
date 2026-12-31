@@ -5,6 +5,26 @@ LIO Project
 
 [Analytic PBE quadrature gradients on CPU and CUDA](docs/pbe_gradient.md)
 
+## GPU memory for the XC grid
+
+LIOsolo and Sander default to `free_global_memory=-2` in the `&lio`
+namelist. This automatically caches grid data across SCF iterations up
+to half of each GPU's total memory as reported by CUDA. LIO also limits
+the cache to the estimated need and the available memory after workspace
+and safety reserves. Groups that do not fit are recomputed.
+
+The limit applies to the persistent XC cache. Total GPU memory use can
+exceed 50% because integrals, temporary buffers and other workspaces
+also require memory.
+
+- `-1` keeps automatic sizing without the additional 50% ceiling.
+- `0` disables persistent XC caching (the previous default).
+- A positive fraction such as `0.5` requests that fraction of **free**
+  GPU memory, subject to the existing safety reserves.
+
+Rebuild LIO before using the new default. Older versions treat `-2`
+like `-1`. Check the input summary and the verbose GPU cache budget.
+
 ## Integration grids
 
 Both SCF grid settings default to level 3. All atoms use 50 Lebedev

@@ -99,16 +99,14 @@ group. The global Fock buffer (`s_global_fock_dev`) is zeroed once per SCF itera
 
 ### GPU memory caching (`free_global_memory`)
 
-The `free_global_memory` (fgm) parameter controls caching of basis function values across
-SCF iterations. By default (`fgm=0.0`), no caching occurs — every iteration recomputes and
-reallocates function/gradient/hessian buffers for all GPU groups (19K malloc/free calls,
-2.07s overhead on fosfatoQMMM).
+The `free_global_memory` (fgm) parameter controls caching of basis function
+values across SCF iterations. All modes respect the available memory after
+workspace and safety reserves.
 
-**Usage:**
-- `free_global_memory = -1` — **auto-detect**: computes optimal cache budget from actual
-  GPU memory availability and total cache needs. 20% headroom reserved for temporaries.
-- `free_global_memory = 0.0` — no caching (default, backward-compatible, deterministic)
-- `free_global_memory = 0.8` — use 80% of free GPU memory for caching (legacy manual mode)
+- `-2` (default) sizes the cache automatically up to 50% of total device memory.
+- `-1` sizes it automatically without the additional percentage cap.
+- `0` disables persistent XC caching.
+- Positive fractions request a share of free memory, e.g. `0.8` for 80%.
 
 **Nondeterminism warning**: Caching introduces run-to-run energy variation (~0.0002 Ha)
 because the timing-dependent `rebalance()` function makes different group-to-thread

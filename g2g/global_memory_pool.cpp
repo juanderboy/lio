@@ -301,6 +301,10 @@ void GlobalMemoryPool::initLocked(double free_global_memory,
       // otherwise use the maximum safe usable budget (partial caching).
       desired_cap =
           (total_cache_need > 0) ? total_cache_need : total_memory;
+      // Limit the persistent target too: releasing external allocations can
+      // restore the budget up to desired_cap later in the same calculation.
+      if (free_global_memory == -2.0)
+        desired_cap = std::min(desired_cap, total_memory / 2);
       budget = std::min(desired_cap, safe_usable);
       _freeFactor = (free_memory > 0)
                         ? static_cast<float>(static_cast<double>(budget) /

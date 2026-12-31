@@ -12,12 +12,13 @@ class GlobalMemoryPool {
  public:
   // Initialize or re-initialize the per-device XC cache budget.
   // - free_global_memory == 0.0 : disable persistent XC caching (budget = 0).
-  // - free_global_memory <  0.0 : auto-detect safe budget up to total_cache_need
+  // - free_global_memory == -2  : automatic with a 50% total VRAM cap (default).
+  // - other negative values     : auto-detect safe budget up to total_cache_need
   //                               while always preserving runtime_headroom +
   //                               extra_init_reserve.
   // - free_global_memory >  0.0 : cap at min(fraction * free_vram, safe_usable),
   //                               clamping fraction to [0.0, 1.0].
-  static void init(double free_global_memory = 0.0,
+  static void init(double free_global_memory = -2.0,
                    size_t total_cache_need = 0,
                    size_t runtime_headroom = 0,
                    size_t extra_init_reserve = 0);

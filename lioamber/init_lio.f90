@@ -85,7 +85,7 @@ subroutine lio_defaults()
     max_function_exponent = 10     ; little_cube_size     = 8.0         ;
     min_points_per_cube   = 1      ; assign_all_functions = .false.     ;
     sphere_radius         = 0.6    ; remove_zero_weights  = .true.      ;
-    energy_all_iterations = .false.; free_global_memory   = 0.0         ;
+    energy_all_iterations = .false.; free_global_memory   = -2.0d0      ;
 
 !   Cube, grid and other options.
     Iexch          = 9             ;
