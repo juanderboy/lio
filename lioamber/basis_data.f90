@@ -14,9 +14,8 @@
 !    --> No inputs required.                                                   !
 !                                                                              !
 ! Intended for basis_subs internal-only access:                                !
-! · basis_read_internal(): Reads basis functions from /dat directory.          !
-! · basis_read_external(): Reads basis functions form a custom basis file.     !
-! · basis_set_size()     : Prereads data and sets array sizes                  !
+! · basis_set_size()     : Validates blocks and optionally retains shells.     !
+! · expand_spd()         : Builds the historical tables before reordering.     !
 ! · check_basis()        : Checks if all atoms have basis functions  assigned. !
 !                                                                              !
 !%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%!
@@ -127,8 +126,106 @@ end module basis_data
 !%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%!
 module basis_subs
    implicit none
-   integer, parameter :: TMP_OPEN_UID = 9999
+
+
+   ! Inspection uses original nuclear charges, independent of ECP channels.
+   ! Each input contraction is one column of raw (as-file) coefficients.
+   type contracted_shell
+      integer :: l
+      LIODBLE, allocatable :: exponents(:), coefficients(:,:)
+   end type
+
+   type element_shells
+      type(contracted_shell), allocatable :: shells(:)
+   end type
+
+   type shell_space
+      type(element_shells) :: elements(118)
+      ! Selected elements in file order, separately for each space.
+      integer :: file_order(118) = 0, nelements = 0
+      integer :: ncart = 0
+      ! One-based center offsets, with a final sentinel. Input order within
+      ! each center is independent of the legacy SCF permutation.
+      integer, allocatable :: first(:)
+   end type
+
+   type molecular_shells
+      integer, allocatable :: atomic_numbers(:)
+      type(shell_space) :: orbital, auxiliary
+   end type
+
+   integer, parameter, private :: inspection_lmax = 4
+   private :: assign_offsets, expand_spd, retain_shells
 contains
+
+pure function cartesian_powers(l) result(powers)
+   integer, intent(in) :: l
+   integer, allocatable :: powers(:,:)
+   integer :: j, k, i
+
+   if (l < 0 .or. l > inspection_lmax) then
+      allocate(powers(3,0))
+      return
+   endif
+   allocate(powers(3,(l+1)*(l+2)/2))
+   i = 0
+   do k = 0, l
+      do j = 0, l-k
+         i = i+1
+         powers(:,i) = [l-k-j,j,k]
+      enddo
+   enddo
+end function
+
+subroutine assign_offsets(space, z)
+   type(shell_space), intent(inout) :: space
+   integer, intent(in) :: z(:)
+   integer :: i, j, l
+
+   allocate(space%first(size(z)+1))
+   space%first(1) = 1
+   do i = 1, size(z)
+      associate (shells => space%elements(z(i))%shells)
+         do j = 1, size(shells)
+            l = shells(j)%l
+            space%ncart = space%ncart + (l+1)*(l+2)/2 * size(shells(j)%coefficients,2)
+         enddo
+      end associate
+      space%first(i+1) = space%ncart+1
+   enddo
+end subroutine
+
+! No SCF state is initialized. Only selected elements are retained.
+subroutine inspect_basis(orbital, auxiliary, internal, z, model, status)
+   character(*), intent(in) :: orbital, auxiliary
+   logical, intent(in) :: internal
+   integer, intent(in) :: z(:)
+   type(molecular_shells), intent(out) :: model
+   integer, intent(out) :: status
+   character(512) :: orb_path, aux_path
+   integer :: population(0:120), i, norb, naux, nraw, width
+   logical :: found(0:120), fit_found(0:120)
+
+   status = 1
+   if (size(z) == 0 .or. any(z < 1) .or. any(z > 118)) return
+   if (len_trim(orbital) > len(orb_path) .or. len_trim(auxiliary) > len(aux_path)) return
+   orb_path = orbital
+   aux_path = auxiliary
+   population = 0
+   do i = 1, size(z)
+      population(z(i)) = population(z(i))+1
+   enddo
+   call basis_set_size(norb,naux,nraw,width,found,fit_found,orb_path,aux_path, &
+                       population,z,size(z),internal,status,model,inspection=.true.)
+   if (status == 0) call check_basis(found,fit_found,size(z),z,status,orb_path,aux_path)
+   if (status /= 0) then
+      model = molecular_shells()
+      return
+   endif
+   model%atomic_numbers = z
+   call assign_offsets(model%orbital,z)
+   call assign_offsets(model%auxiliary,z)
+end subroutine
 
 subroutine basis_init(basis_name, fitting_name, n_atoms, atom_Z, out_stat)
    use basis_data, only: M, Md, int_basis, Nuc, Nucd, nCont, nContd, a, c, ad, &
@@ -150,6 +247,7 @@ subroutine basis_init(basis_name, fitting_name, n_atoms, atom_Z, out_stat)
    integer         , intent(out)   :: out_stat
    character(len=*), intent(in) :: basis_name, fitting_name
 
+   type(molecular_shells) :: model
    integer :: icount, iostat
    character(len=512) :: orbital_path, auxiliary_path
    integer, allocatable :: atom_count(:)
@@ -174,7 +272,7 @@ subroutine basis_init(basis_name, fitting_name, n_atoms, atom_Z, out_stat)
 
    call basis_set_size(M, Md, max_f_per_atom, max_c_per_atom, atom_basis_chk,  &
                        atom_fitting_chk, orbital_path, auxiliary_path, atom_count, &
-                       atom_Z, n_atoms, int_basis, iostat)
+                       atom_Z, n_atoms, int_basis, iostat, model)
    if (iostat .gt. 0) then
       out_stat = 1
       return
@@ -201,18 +299,10 @@ subroutine basis_init(basis_name, fitting_name, n_atoms, atom_Z, out_stat)
    nnps = 0 ; nnpp = 0  ; nnpd = 0 ; jatc   = 0
 
 
-   if (int_basis) then
-      call read_basis_internal(orbital_path, auxiliary_path, M, Md, n_atoms, norm, &
-                               max_f_per_atom, max_c_per_atom, atom_Z, c_raw,  &
-                               c, a, cd, ad, nCont, nContd, ang_mom, ang_momd, &
-                               Nuc, Nucd, atmin, nns, nnp, nnd, nShell,        &
-                               nShelld, iostat)
-   else
-      call read_basis_external(orbital_path, M,Md, n_atoms, norm, max_f_per_atom,&
-                               max_c_per_atom, atom_Z, c_raw, c, a, cd, ad,    &
-                               nCont, nContd, ang_mom, ang_momd, Nuc, Nucd,    &
-                               atmin, nns, nnp, nnd, nShell, nShelld, iostat)
-   endif
+   call expand_spd(model%orbital, atom_Z, norm, a, c, nCont, ang_mom, Nuc, nShell, &
+                   iostat, c_raw, atmin, nns, nnp, nnd)
+   if (iostat == 0) call expand_spd(model%auxiliary, atom_Z, norm, ad, cd, nContd, &
+                                    ang_momd, Nucd, nShelld, iostat)
    if (iostat .gt. 0) then
       call basis_deinit()
       out_stat = 3
@@ -314,8 +404,8 @@ end subroutine basis_setup_ehren
 subroutine basis_set_size(basis_size, aux_size, max_f_per_atom, max_c_per_atom,&
                           atom_bas_done, atom_fit_done, basis_file,            &
                           fitting_file, atom_count, atom_Z, n_atoms,           &
-                          use_internal, iostatus)
-   use basis_data, only: ANG_DEG, MAX_CONTRACT
+                          use_internal, iostatus, model, inspection)
+   use basis_data, only: MAX_CONTRACT
    implicit none
    integer         , intent(in)     :: n_atoms, atom_Z(n_atoms), &
                                        atom_count(0:120)
@@ -326,12 +416,20 @@ subroutine basis_set_size(basis_size, aux_size, max_f_per_atom, max_c_per_atom,&
                                        atom_fit_done(0:120)
    character(len=*), intent(inout)  :: basis_file, fitting_file
 
+   type(molecular_shells), optional, intent(out) :: model
+   logical, optional, intent(in) :: inspection
+   logical :: inspect_only
+   integer :: lmax
+
    ! G2G and ECP work arrays have room for 13 primitives per contraction.
    ! Keep this in sync with MAX_CONTRACTIONS in g2g/common.h.
    integer, parameter :: max_primitives = 13
    integer :: ios
    character(len=512) :: lio_dir
 
+   inspect_only = .false.
+   if (present(inspection)) inspect_only = inspection
+   lmax = merge(inspection_lmax, 2, inspect_only)
    atom_bas_done = .false.
    atom_fit_done = .false.
    basis_size = 0
@@ -403,7 +501,8 @@ contains
       character(*), intent(in) :: path, role
       logical, intent(inout) :: covered(0:120)
       integer, intent(inout) :: total
-      integer :: z, nraw, ncon, i, stat, center
+      integer :: z, nraw, ncon, i, stat, center, j, row
+      type(contracted_shell), allocatable :: shells(:)
       integer, allocatable :: lengths(:), angular(:)
       integer(kind=8) :: count
       LIODBLE :: exponent, coefficient
@@ -421,13 +520,12 @@ contains
          write(*,*) "Duplicate ", role, " basis for Z=", z, " in ", trim(path)
          return
       endif
-      if (ncon > MAX_CONTRACT) then
+      if (.not. inspect_only .and. ncon > MAX_CONTRACT) then
          if (atom_count(z) /= 0) then
             write(*,*) "Too many contractions in ",role," basis ",trim(path)," Z=",z," limit=",MAX_CONTRACT
             return
          endif
          ! An unselected element may exceed the active shell limit (e.g. UGBS).
-         ! Its header still has to be read by the second pass.
       endif
       allocate(lengths(ncon), angular(ncon), stat=stat)
       if (stat /= 0) then
@@ -450,29 +548,32 @@ contains
       if (atom_count(z) > 0) then
          center = findloc(atom_Z, z, dim=1)
          do i = 1, ncon
-            if (angular(i) > 2) then
+            if (angular(i) > lmax) then
                write(*,*) "Unsupported angular momentum in ",role," basis ",trim(path), &
                           " Z=",z," center=",center," l=",angular(i)
                return
             endif
-            if (lengths(i) > max_primitives) then
+            if (.not. inspect_only .and. lengths(i) > max_primitives) then
                write(*,*) "Too many primitives in ",role," basis ",trim(path), &
                           " Z=",z," center=",center," count=",lengths(i)," limit=",max_primitives
                return
             endif
          enddo
-         count = total + int(atom_count(z),8)*sum(ANG_DEG(angular))
-         if (count > huge(total)) then
+         count = total + int(atom_count(z),8)*sum((int(angular,8)+1)*(angular+2)/2)
+         if (count >= huge(total)) then
             write(*,*) "Too many functions in ",role," basis ",trim(path)
             return
          endif
-         if (count*(count+1)/2 > huge(total)) then
+         if (.not. inspect_only .and. count*(count+1)/2 > huge(total)) then
             write(*,*) "Packed matrix too large for ",role," basis ",trim(path)
             return
          endif
          total = int(count)
+         if (present(model)) allocate(shells(ncon))
       endif
 
+      j = 1
+      row = 0
       do i = 1, nraw
          exponent = 0
          coefficient = ieee_value(0.0d0, ieee_quiet_nan)
@@ -482,7 +583,28 @@ contains
             write(*,*) "Invalid primitive in ",role," basis ",trim(path)," Z=",z," row=",i
             return
          endif
+         if (allocated(shells)) then
+            if (row == 0) then
+               shells(j)%l = angular(j)
+               allocate(shells(j)%exponents(lengths(j)), shells(j)%coefficients(lengths(j),1), stat=stat)
+               if (stat /= 0) return
+            endif
+            row = row+1
+            shells(j)%exponents(row) = exponent
+            shells(j)%coefficients(row,1) = coefficient
+            if (row == lengths(j)) then
+               row = 0
+               j = j+1
+            endif
+         endif
       enddo
+      if (allocated(shells)) then
+         if (role == "orbital") then
+            call retain_shells(model%orbital, z, shells)
+         else
+            call retain_shells(model%auxiliary, z, shells)
+         endif
+      endif
       ! One length and angular momentum per shell, at least one primitive per shell.
       ! The separate coefficient stride matches the G2G view (max_primitives).
       max_f_per_atom = max(max_f_per_atom, nraw)
@@ -521,504 +643,89 @@ subroutine check_basis(atom_bas_done, atom_fit_done, n_atoms, atom_Z, iostatus, 
    enddo
 end subroutine check_basis
 
-subroutine read_basis_external(basis_file, n_funcs, n_fits, n_atoms, normalize,&
-                               max_fun_per_atom, max_con_per_atom, atom_Z,     &
-                               craw, coef, expo, coefd, expod, n_cont, n_contd,&
-                               ang_mom_f, ang_mom_fd, atm_of_func,             &
-                               atm_of_funcd, min_atm_exp, nns, nnp, nnd,       &
-                               nShell, nShelld, iostatus)
-   use basis_data   , only: ANG_DEG
+subroutine retain_shells(space, z, shells)
+   type(shell_space), intent(inout) :: space
+   integer, intent(in) :: z
+   type(contracted_shell), allocatable, intent(inout) :: shells(:)
+
+   space%nelements = space%nelements+1
+   space%file_order(space%nelements) = z
+   call move_alloc(shells, space%elements(z)%shells)
+end subroutine
+
+! Emit rows in file order, then molecular center order for equal elements.
+! reorder_basis subsequently performs a stable grouping by angular momentum.
+subroutine expand_spd(space, atoms, normalize, expo, coef, lengths, angular, centers, &
+                      counts, status, raw, minima, ns, np, nd)
    use constants_mod, only: PI32
-   implicit none
-   integer         , intent(in)  :: max_con_per_atom, max_fun_per_atom, &
-                                    n_atoms, atom_Z(n_atoms), n_funcs, n_fits
-   logical         , intent(in)  :: normalize
-   character(len=*), intent(in)  :: basis_file
-   integer         , intent(out) :: atm_of_func(n_funcs), atm_of_funcd(n_fits),&
-                                    nns(n_atoms), nnp(n_atoms), nnd(n_atoms),  &
-                                    iostatus, n_cont(n_funcs), n_contd(n_fits),&
-                                    ang_mom_f(n_funcs),  ang_mom_fd(n_fits),   &
-                                    nShell(0:4), nShelld(0:4)
-   LIODBLE, intent(out) :: coef(n_funcs,max_con_per_atom), &
-                                    craw(n_funcs,max_con_per_atom), &
-                                    expo(n_funcs,max_con_per_atom), &
-                                    coefd(n_fits,max_con_per_atom), &
-                                    expod(n_fits,max_con_per_atom), &
-                                    min_atm_exp(n_atoms)
+   use basis_data, only: ANG_DEG
+   type(shell_space), intent(in) :: space
+   integer, intent(in) :: atoms(:)
+   logical, intent(in) :: normalize
+   LIODBLE, intent(out) :: expo(:,:), coef(:,:)
+   integer, intent(out) :: lengths(:), angular(:), centers(:), counts(0:), status
+   LIODBLE, optional, intent(out) :: raw(:,:), minima(:)
+   integer, optional, intent(out) :: ns(:), np(:), nd(:)
+   integer :: entry, z, center, j, l, n, first, last, row, per_center(0:2)
+   LIODBLE :: min_exp
 
-   integer            :: file_iostat, file_uid = TMP_OPEN_UID
-   integer            :: iatom, nraw, ncon, atom, icont, icount, l2, index,    &
-                         n_orig, n_aux
-   LIODBLE   :: min_exp
-   character(len=20)  :: start_str
-
-   logical         , allocatable :: basis_done(:), fitting_done(:)
-   integer         , allocatable :: n_cont_func(:), ang_mom(:)
-   LIODBLE, allocatable :: expo_temp(:), coef_temp(:)
-
-   allocate(n_cont_func(max_fun_per_atom), ang_mom(max_fun_per_atom), &
-            expo_temp(max_fun_per_atom)     , coef_temp(max_fun_per_atom) , &
-            basis_done(n_atoms)             , fitting_done(n_atoms))
-   iostatus = 0
-   nshell = 0
-   nshelld = 0
-   coef = 0
-   coefd = 0
+   status = 1
    expo = 0
-   expod = 0
-   craw = 0
-   basis_done   = .false.
-   fitting_done = .false.
-   min_exp      = 100000.0D0
-   n_orig       = 0
-   n_aux        = 0
-
-   open(unit = file_uid, file= basis_file, iostat = file_iostat)
-   read(file_uid,'(A8)') start_str
-   do while (start_str .ne. 'endbasis')
-      ! Starts reading the basis set for an atom
-      ! Reads contraction scheme. The value for p/d/f should not be repeated
-      ! 3/6/10 times, just set them once. Also reads angular momentum for each
-      ! of the contractions.
-      read(file_uid,*) atom, nraw, ncon
-      read(file_uid,*) n_cont_func(1:ncon)
-      read(file_uid,*) ang_mom(1:ncon)
-      do icount = 1, nraw
-         read(file_uid,*) expo_temp(icount), coef_temp(icount)
-         if ((expo_temp(icount) .lt. min_exp) .and. any(atom_Z == atom)) &
-                                                    min_exp = expo_temp(icount)
-      enddo
-
-      do iatom = 1, n_atoms
-         if (atom_Z(iatom) .eq. atom .and. (.not. basis_done(iatom))) then
-            basis_done(iatom)  = .true.
-            min_atm_exp(iatom) = min_exp
-
-            ! These are used for atoms that are near to each other.
-            nns(iatom) = 0
-            nnp(iatom) = 0
-            nnd(iatom) = 0
-
-            do icont = 1, ncon
-               select case (ang_mom(icont))
-               case (0)
-                  nns(iatom) = nns(iatom) + ANG_DEG(ang_mom(icont))
-               case (1)
-                  nnp(iatom) = nnp(iatom) + ANG_DEG(ang_mom(icont))
-               case (2)
-                  nnd(iatom) = nnd(iatom) + ANG_DEG(ang_mom(icont))
-               case default
-               end select
-            enddo
-
-            ! Stores the exponents and coefficients, and normalizes them if
-            ! necessary.
-            index  = 0
-            do icont = 1, ncon
-               nshell(ang_mom(icont)) = nshell(ang_mom(icont)) + &
-                                        ANG_DEG(ang_mom(icont))
-               do l2 = 1, ANG_DEG(ang_mom(icont))
-                  n_orig = n_orig +1
-
+   coef = 0
+   if (present(raw)) raw = 0
+   counts = 0
+   last = 0
+   ! Preserve the historical running minimum over selected orbital blocks.
+   min_exp = 100000.d0
+   do entry = 1, space%nelements
+      z = space%file_order(entry)
+      do center = 1, size(atoms)
+         if (atoms(center) /= z) cycle
+         per_center = 0
+         do j = 1, size(space%elements(z)%shells)
+            associate (sh => space%elements(z)%shells(j))
+               l = sh%l
+               if (l < 0 .or. l > 2) return
+               n = size(sh%exponents)
+               first = last+1
+               last = last+ANG_DEG(l)
+               if (last > size(lengths) .or. n > size(expo,2)) return
+               per_center(l) = per_center(l)+ANG_DEG(l)
+               counts(l) = counts(l)+ANG_DEG(l)
+               centers(first:last) = center
+               angular(first:last) = l
+               lengths(first:last) = n
+               associate (alpha => sh%exponents, weight => sh%coefficients(:,1))
+                  if (present(minima)) min_exp = min(min_exp,minval(alpha))
+                  expo(first,:n) = alpha
+                  coef(first,:n) = weight
                   if (normalize) then
-                     do icount =1, n_cont_func(icont)
-                        index = index +1
-                        select case (ang_mom(icont))
-                        case (0)
-                           craw(n_orig, icount) = coef_temp(index)
-                           coef(n_orig, icount) = dsqrt( dsqrt(8.0D0 * &
-                                                  (expo_temp(index)) ** 3 ) / &
-                                                  PI32) * coef_temp(index)
-                           expo(n_orig, icount) = expo_temp(index)
-                        case (1)
-                           craw(n_orig, icount) = coef_temp(index)
-                           coef(n_orig, icount) = dsqrt( dsqrt(8.0D0 * &
-                                                  (expo_temp(index)) ** 3 ) * &
-                                                  4.0D0 * expo_temp(index) /  &
-                                                  PI32) * coef_temp(index)
-                           expo(n_orig, icount) = expo_temp(index)
-                        case (2)
-                           craw(n_orig, icount) = coef_temp(index)
-                           coef(n_orig, icount) = dsqrt( dsqrt(8.0D0 * &
-                                                  (expo_temp(index)) ** 3 ) *  &
-                                                  16.0D0 * expo_temp(index)**2/&
-                                                  PI32) * coef_temp(index)
-                           expo(n_orig, icount) = expo_temp(index)
-                        case default
-                           iostatus = 1
-                           write(*,'(A)') "  ERROR: Basis set contains "    , &
-                                          "usupported angular momenta. LIO ", &
-                                          "uses only s, p and d-type orbitals."
-                           return
-                        end select
-                     enddo
-                  else
-                     do icount =1, n_cont_func(icont)
-                        index = index +1
-                        craw(n_orig, icount) = coef_temp(index)
-                        coef(n_orig, icount) = coef_temp(index)
-                        expo(n_orig, icount) = expo_temp(index)
-                     enddo
-                  endif
-
-                  ! Repeats the index for p, d and f
-                  if (l2 .ne. ANG_DEG(ang_mom(icont))) index = index - &
-                                                              n_cont_func(icont)
-
-                  atm_of_func(n_orig) = iatom
-                  n_cont(n_orig)       = n_cont_func(icont)
-                  ang_mom_f(n_orig)   = ang_mom(icont)
-               enddo
-            enddo
-         endif
-      enddo
-
-      ! Starts reading the auxiliary basis for an atom. Same rules as before
-      ! are applied here.
-      read(file_uid,*) atom, nraw, ncon
-      read(file_uid,*) n_cont_func(1:ncon)
-      read(file_uid,*) ang_mom(1:ncon)
-      do icount = 1, nraw
-         read(file_uid,*) expo_temp(icount), coef_temp(icount)
-      enddo
-
-      do iatom = 1, n_atoms
-         if (atom_Z(iatom) .eq. atom) then
-         fitting_done(iatom) = .true.
-
-         index = 0
-         do icont = 1, ncon
-            nshelld(ang_mom(icont)) = nshelld(ang_mom(icont)) + &
-                                      ANG_DEG(ang_mom(icont))
-            do l2 = 1, ANG_DEG(ang_mom(icont))
-               n_aux = n_aux +1
-
-               if (normalize) then
-                  do icount =1, n_cont_func(icont)
-                     index = index +1
-                     select case (ang_mom(icont))
-                     case (0)
-                        coefd(n_aux, icount) = dsqrt( dsqrt(8.0D0 * &
-                                               (expo_temp(index)) ** 3 ) / &
-                                               PI32) * coef_temp(index)
-                        expod(n_aux, icount) = expo_temp(index)
-                     case (1)
-                        coefd(n_aux, icount) = dsqrt( dsqrt(8.0D0 * &
-                                               (expo_temp(index)) ** 3 ) * &
-                                               4.0D0 * expo_temp(index) /  &
-                                               PI32) * coef_temp(index)
-                        expod(n_aux, icount) = expo_temp(index)
-                     case (2)
-                        coefd(n_aux, icount) = dsqrt( dsqrt(8.0D0 * &
-                                               (expo_temp(index)) ** 3 ) *   &
-                                               16.0D0 * expo_temp(index) **2/&
-                                               PI32) * coef_temp(index)
-                        expod(n_aux, icount) = expo_temp(index)
-                     case default
-                        iostatus = 1
-                        write(*,'(A)') "  ERROR: Basis set contains "    , &
-                                       "usupported angular momenta. LIO ", &
-                                       "uses only s, p and d-type orbitals."
-                        return
+                     select case(l)
+                     case(0)
+                        coef(first,:n) = sqrt(sqrt(8.d0*alpha**3)/PI32)*weight
+                     case(1)
+                        coef(first,:n) = sqrt(sqrt(8.d0*alpha**3)*4.d0*alpha/PI32)*weight
+                     case(2)
+                        coef(first,:n) = sqrt(sqrt(8.d0*alpha**3)*16.d0*alpha**2/PI32)*weight
                      end select
+                  endif
+                  do row = first,last
+                     if (present(raw)) raw(row,:n) = weight
+                     if (row == first) cycle
+                     expo(row,:n) = alpha
+                     coef(row,:n) = coef(first,:n)
                   enddo
-               else
-                  do icount =1, n_cont_func(icont)
-                     index = index +1
-                     coefd(n_aux, icount) = coef_temp(index)
-                     expod(n_aux, icount) = expo_temp(index)
-                  enddo
-               endif
-
-               if (l2 .ne. ANG_DEG(ang_mom(icont))) then
-                  index = index - n_cont_func(icont)
-               endif
-
-               atm_of_funcd(n_aux) = iatom
-               n_contd(n_aux)      = n_cont_func(icont)
-               ang_mom_fd(n_aux)   = ang_mom(icont)
-            enddo
+               end associate
+            end associate
          enddo
-       endif
-   enddo
-   read(file_uid,'(A8)') start_str
-   enddo
-   close(file_uid)
-   if (n_orig /= n_funcs .or. n_aux /= n_fits) then
-      write(*,*) "Inconsistent orbital or auxiliary function count in ",trim(basis_file)
-      iostatus = 1
-   endif
-end subroutine read_basis_external
-
-subroutine read_basis_internal(basis_file, fitting_file, n_funcs, n_fits,     &
-                               n_atoms, normalize, max_fun_per_atom,          &
-                               max_con_per_atom, atom_Z, craw, coef, expo,    &
-                               coefd, expod, n_cont, n_contd, ang_mom_f,      &
-                               ang_mom_fd, atm_of_func, atm_of_funcd,         &
-                               min_atm_exp, nns, nnp, nnd, nShell, nShelld,   &
-                               iostatus)
-   use basis_data   , only: ANG_DEG
-   use constants_mod, only: PI32
-   implicit none
-   integer         , intent(in)  :: max_con_per_atom, max_fun_per_atom, &
-                                    n_atoms, atom_Z(n_atoms), n_funcs, n_fits
-   logical         , intent(in)  :: normalize
-   character(len=*), intent(in)  :: basis_file, fitting_file
-   integer         , intent(out) :: atm_of_func(n_funcs), atm_of_funcd(n_fits),&
-                                    nns(n_atoms), nnp(n_atoms), nnd(n_atoms),  &
-                                    iostatus, n_cont(n_funcs), n_contd(n_fits),&
-                                    ang_mom_f(n_funcs),  ang_mom_fd(n_fits),   &
-                                    nShell(0:4), nShelld(0:4)
-   LIODBLE, intent(out) :: coef(n_funcs,max_con_per_atom), &
-                                    craw(n_funcs,max_con_per_atom), &
-                                    expo(n_funcs,max_con_per_atom), &
-                                    coefd(n_fits,max_con_per_atom), &
-                                    expod(n_fits,max_con_per_atom), &
-                                    min_atm_exp(n_atoms)
-
-   integer            :: file_iostat, file_uid = TMP_OPEN_UID
-   integer            :: iatom, nraw, ncon, atom, icont, icount, l2, index,    &
-                         n_orig, n_aux
-   LIODBLE   :: min_exp
-   character(len=20)  :: start_str
-   character(len=100) :: line_read
-
-   logical         , allocatable :: basis_done(:), fitting_done(:)
-   integer         , allocatable :: n_cont_func(:), ang_mom(:)
-   LIODBLE, allocatable :: expo_temp(:), coef_temp(:)
-
-   allocate(n_cont_func(max_fun_per_atom), ang_mom(max_fun_per_atom), &
-            expo_temp(max_fun_per_atom)     , coef_temp(max_fun_per_atom) , &
-            basis_done(n_atoms)             , fitting_done(n_atoms))
-   iostatus = 0
-   nshell = 0
-   nshelld = 0
-   coef = 0
-   coefd = 0
-   expo = 0
-   expod = 0
-   craw = 0
-   basis_done   = .false.
-   fitting_done = .false.
-   min_exp      = 100000.0D0
-   n_orig       = 0
-   n_aux        = 0
-
-   open(unit = file_uid, file= basis_file, iostat = file_iostat)
-   ! Skips # characters in file.
-   line_read = ""
-   do while (line_read == "")
-      read(file_uid,*) line_read
-      read(line_read, '(A1)') start_str
-      if (trim(start_str) == "#") line_read = ""
-   enddo
-   read(line_read, '(A8)') start_str
-
-   do while (start_str .ne. 'endbasis')
-      ! Starts reading the basis set for an atom
-      ! Reads contraction scheme. The value for p/d/f should not be repeated
-      ! 3/6/10 times, just set them once. Also reads angular momentum for each
-      ! of the contractions.
-      read(file_uid,*) atom, nraw, ncon
-      read(file_uid,*) n_cont_func(1:ncon)
-      read(file_uid,*) ang_mom(1:ncon)
-      do icount = 1, nraw
-         read(file_uid,*) expo_temp(icount), coef_temp(icount)
-         if ((expo_temp(icount) .lt. min_exp) .and. any(atom_Z == atom)) &
-                                                    min_exp = expo_temp(icount)
+         if (present(minima)) minima(center) = min_exp
+         if (present(ns)) ns(center) = per_center(0)
+         if (present(np)) np(center) = per_center(1)
+         if (present(nd)) nd(center) = per_center(2)
       enddo
-
-      do iatom = 1, n_atoms
-         if (atom_Z(iatom) .eq. atom .and. (.not. basis_done(iatom))) then
-            basis_done(iatom)  = .true.
-            min_atm_exp(iatom) = min_exp
-
-            ! These are used for atoms that are near to each other.
-            nns(iatom) = 0
-            nnp(iatom) = 0
-            nnd(iatom) = 0
-
-            do icont = 1, ncon
-               select case (ang_mom(icont))
-               case (0)
-                  nns(iatom) = nns(iatom) + ANG_DEG(ang_mom(icont))
-               case (1)
-                  nnp(iatom) = nnp(iatom) + ANG_DEG(ang_mom(icont))
-               case (2)
-                  nnd(iatom) = nnd(iatom) + ANG_DEG(ang_mom(icont))
-               case default
-               end select
-            enddo
-
-            ! Stores the exponents and coefficients, and normalizes them if
-            ! necessary.
-            index  = 0
-            do icont = 1, ncon
-               nshell(ang_mom(icont)) = nshell(ang_mom(icont)) + &
-                                        ANG_DEG(ang_mom(icont))
-               do l2 = 1, ANG_DEG(ang_mom(icont))
-                  n_orig = n_orig +1
-
-                  if (normalize) then
-                     do icount =1, n_cont_func(icont)
-                        index = index +1
-                        select case (ang_mom(icont))
-                        case (0)
-                           craw(n_orig, icount) = coef_temp(index)
-                           coef(n_orig, icount) = dsqrt( dsqrt(8.0D0 * &
-                                                  (expo_temp(index)) ** 3 ) / &
-                                                  PI32) * coef_temp(index)
-                           expo(n_orig, icount) = expo_temp(index)
-                        case (1)
-                           craw(n_orig, icount) = coef_temp(index)
-                           coef(n_orig, icount) = dsqrt( dsqrt(8.0D0 * &
-                                                  (expo_temp(index)) ** 3 ) * &
-                                                  4.0D0 * expo_temp(index) /  &
-                                                  PI32) * coef_temp(index)
-                           expo(n_orig, icount) = expo_temp(index)
-                        case (2)
-                           craw(n_orig, icount) = coef_temp(index)
-                           coef(n_orig, icount) = dsqrt( dsqrt(8.0D0 * &
-                                                  (expo_temp(index)) ** 3 ) *  &
-                                                  16.0D0 * expo_temp(index)**2/&
-                                                  PI32) * coef_temp(index)
-                           expo(n_orig, icount) = expo_temp(index)
-                        case default
-                           iostatus = 1
-                           write(*,'(A)') "  ERROR: Basis set contains "    , &
-                                          "usupported angular momenta. LIO ", &
-                                          "uses only s, p and d-type orbitals."
-                           return
-                        end select
-                     enddo
-                  else
-                     do icount =1, n_cont_func(icont)
-                        index = index +1
-                        craw(n_orig, icount) = coef_temp(index)
-                        coef(n_orig, icount) = coef_temp(index)
-                        expo(n_orig, icount) = expo_temp(index)
-                     enddo
-                  endif
-
-                  ! Repeats the index for p, d and f
-                  if (l2 .ne. ANG_DEG(ang_mom(icont))) index = index - &
-                                                              n_cont_func(icont)
-
-                  atm_of_func(n_orig) = iatom
-                  n_cont(n_orig)      = n_cont_func(icont)
-                  ang_mom_f(n_orig)   = ang_mom(icont)
-               enddo
-            enddo
-         endif
-      enddo
-
-      ! Skips # characters in file.
-      line_read = ""
-      do while (line_read == "")
-         read(file_uid,*) line_read
-         read(line_read, '(A1)') start_str
-         if (trim(start_str) == "#") line_read = ""
-      enddo
-      read(line_read, '(A8)') start_str
    enddo
-   close(file_uid)
-
-   open(unit = file_uid, file= fitting_file, iostat = file_iostat)
-   ! Skips # characters in file.
-   line_read = ""
-   do while (line_read == "")
-      read(file_uid,*) line_read
-      read(line_read, '(A1)') start_str
-      if (trim(start_str) == "#") line_read = ""
-   enddo
-   read(line_read, '(A8)') start_str
-
-   do while (start_str .ne. 'endbasis')
-      ! Starts reading the auxiliary basis for an atom. Same rules as before
-      ! are applied here.
-      read(file_uid,*) atom, nraw, ncon
-      read(file_uid,*) n_cont_func(1:ncon)
-      read(file_uid,*) ang_mom(1:ncon)
-      do icount = 1, nraw
-         read(file_uid,*) expo_temp(icount), coef_temp(icount)
-      enddo
-
-      do iatom = 1, n_atoms
-         if (atom_Z(iatom) .eq. atom) then
-            fitting_done(iatom) = .true.
-
-            index = 0
-            do icont = 1, ncon
-               nshelld(ang_mom(icont)) = nshelld(ang_mom(icont)) + &
-                                         ANG_DEG(ang_mom(icont))
-               do l2 = 1, ANG_DEG(ang_mom(icont))
-                  n_aux = n_aux +1
-
-                  if (normalize) then
-                     do icount =1, n_cont_func(icont)
-                        index = index +1
-                        select case (ang_mom(icont))
-                        case (0)
-                           coefd(n_aux, icount) = dsqrt( dsqrt(8.0D0 * &
-                                                  (expo_temp(index)) ** 3 ) / &
-                                                  PI32) * coef_temp(index)
-                           expod(n_aux, icount) = expo_temp(index)
-                        case (1)
-                           coefd(n_aux, icount) = dsqrt( dsqrt(8.0D0 * &
-                                                  (expo_temp(index)) ** 3 ) * &
-                                                  4.0D0 * expo_temp(index) /  &
-                                                  PI32) * coef_temp(index)
-                           expod(n_aux, icount) = expo_temp(index)
-                        case (2)
-                           coefd(n_aux, icount) = dsqrt( dsqrt(8.0D0 * &
-                                                  (expo_temp(index)) ** 3 ) *  &
-                                                  16.0D0 * expo_temp(index)**2/&
-                                                  PI32) * coef_temp(index)
-                           expod(n_aux, icount) = expo_temp(index)
-                        case default
-                           iostatus = 1
-                           write(*,'(A)') "  ERROR: Basis set contains "    , &
-                                          "usupported angular momenta. LIO ", &
-                                          "uses only s, p and d-type orbitals."
-                           return
-                        end select
-                     enddo
-                  else
-                     do icount =1, n_cont_func(icont)
-                        index = index +1
-                        coefd(n_aux, icount) = coef_temp(index)
-                        expod(n_aux, icount) = expo_temp(index)
-                     enddo
-                  endif
-
-                  if (l2 .ne. ANG_DEG(ang_mom(icont))) then
-                     index = index - n_cont_func(icont)
-                  endif
-
-                  atm_of_funcd(n_aux) = iatom
-                  n_contd(n_aux)      = n_cont_func(icont)
-                  ang_mom_fd(n_aux)   = ang_mom(icont)
-               enddo
-            enddo
-          endif
-      enddo
-
-      ! Skips # characters in file.
-      line_read = ""
-      do while (line_read == "")
-         read(file_uid,*) line_read
-         read(line_read, '(A1)') start_str
-         if (trim(start_str) == "#") line_read = ""
-      enddo
-      read(line_read, '(A8)') start_str
-   enddo
-
-   close(file_uid)
-   if (n_orig /= n_funcs .or. n_aux /= n_fits) then
-      write(*,*) "Inconsistent orbital or auxiliary function count in ",trim(basis_file)
-      iostatus = 1
-   endif
-end subroutine read_basis_internal
+   if (last == size(lengths)) status = 0
+end subroutine
 
 subroutine reorder_basis(expon, coeff, atom_of_funct, n_cont, mixed_index, &
                          basis_size, max_cont, l_of_funct, n_shell, craw)
