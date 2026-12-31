@@ -5,6 +5,8 @@ module converger_subs
    use packed_storage_interface
 
    implicit none
+   LIODBLE, private :: ad_delta = 0.0d0
+   integer, private :: ad_depth = 0
 contains
 #  include "converger_commons.f90"
 #  include "converger_diis.f90"

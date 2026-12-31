@@ -6,7 +6,7 @@ module converger_data
 
 !  Covergence methods and criteria, as per input file.
 !  Fock damping = 1, DIIS = 2, Hybrid convergence = 3, Biased DIIS = 4
-!  Biased DIIS + Hybrid convergence = 5
+!  Biased DIIS + Hybrid convergence = 5, combined EDIIS = 6, adaptive CDIIS = 7
    integer      :: conver_method  = 2
    LIODBLE :: gOld           = 10.0D0
    LIODBLE :: damping_factor = 10.0D0
@@ -14,6 +14,7 @@ module converger_data
    ! DIIS and biased DIIS.
    integer      :: nDIIS          = 15
    logical      :: DIIS           = .true.
+   LIODBLE :: ad_cdiis_delta = 0.01D0
    LIODBLE :: DIIS_bias      = 1.05D0
 
    ! Hybrid convergence

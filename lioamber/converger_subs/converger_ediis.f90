@@ -28,7 +28,7 @@ subroutine ediis_init(M_in, open_shell)
    logical, intent(in) :: open_shell
    integer, intent(in) :: M_in
 
-   if (conver_method < 6) return
+   if (conver_method /= 6) return
    if (.not. allocated(BMAT))       allocate(BMAT(nediis, nediis))
    if (.not. allocated(EDIIS_E))    allocate(EDIIS_E(nediis))
    if (.not. allocated(EDIIS_coef)) allocate(EDIIS_coef(nediis))
@@ -61,7 +61,7 @@ subroutine ediis_finalise()
                              conver_method, EDIIS_coef
    implicit none
 
-   if (conver_method < 6) return
+   if (conver_method /= 6) return
    if (allocated(EDIIS_E)   ) deallocate(EDIIS_E)
    if (allocated(EDIIS_coef)) deallocate(EDIIS_coef)
    if (allocated(ediis_fock)) deallocate(ediis_fock)

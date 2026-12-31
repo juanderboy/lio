@@ -1,6 +1,6 @@
 subroutine diis_init(M_in, OPshell)
    use converger_data, only: fockm, FP_PFm, conver_method, bcoef, &
-                             ndiis, EMAT, energy_list, diis_head
+                             ndiis, EMAT, energy_list, diis_head, ad_cdiis_delta
    implicit none
    integer, intent(in) :: M_in
    logical, intent(in) :: OPshell
@@ -9,6 +9,15 @@ subroutine diis_init(M_in, OPshell)
    integer(kind=8) :: ntri, nstrict
 
    if (conver_method < 1) return
+
+   ad_depth = 0
+   ad_delta = 0.0d0
+   if (conver_method == 7) then
+      if (.not. (ad_cdiis_delta > 0.0d0 .and. ad_cdiis_delta < 1.0d0)) &
+         error stop "AD-CDIIS requires 0 < ad_cdiis_delta < 1"
+      if (ndiis < 1) error stop "AD-CDIIS requires ndiis >= 1"
+      ad_delta = ad_cdiis_delta
+   endif
 
    nspin   = merge(2, 1, OPshell)
    ntri    = int(M_in, 8) * int(M_in + 1, 8) / 2_8
@@ -35,7 +44,7 @@ subroutine diis_init(M_in, OPshell)
    EMAT     = 0.0D0
    diis_head = 0
 
-   if (conver_method > 3) then
+   if (conver_method >= 4 .and. conver_method <= 6) then
       if (.not. allocated(energy_list)) allocate(energy_list(ndiis))
       energy_list = 0.0D0
    endif
@@ -60,7 +69,7 @@ subroutine diis_finalise()
    if (allocated(FP_PFm))    deallocate(FP_PFm)
    if (allocated(bcoef) )    deallocate(bcoef )
    if (allocated(EMAT ) )    deallocate(EMAT  )
-   if ((conver_method > 3) .and. allocated(energy_list)) deallocate(energy_list)
+   if (allocated(energy_list)) deallocate(energy_list)
 
 end subroutine diis_finalise
 
@@ -218,30 +227,51 @@ subroutine diis_update_emat(niter, ndiist, M_in, open_shell)
    enddo
    !$omp end parallel do
 
+   ! Chupin et al., Algorithm 4. The raw negative Gram diagonal combines
+   ! both spins. Never reintroduce discarded entries after a residual spike.
+   if (ad_delta > 0.0d0) then
+      if (niter == 1) ad_depth = 0
+      ad_depth = min(ad_depth + 1, ndiist)
+      do ii = ndiist-1, ndiist-ad_depth+1, -1
+         if (ad_delta * sqrt(-EMAT(ii,ii)) >= sqrt(-EMAT(ndiist,ndiist))) then
+            write(*,'(A,3I6)') "AD-CDIIS iteration, old depth, retained:", niter, ad_depth, ndiist-ii
+            ad_depth = ndiist-ii
+            exit
+         endif
+      enddo
+   endif
 end subroutine diis_update_emat
 
-subroutine diis_get_new_fock(fock, ndiist, M_in, spin, bdiis_on)
+subroutine diis_get_new_fock(fock, available, M_in, spin, bdiis_on)
    use converger_data, only: EMAT, ndiis, bcoef, fockm, diis_head, &
                              energy_list, DIIS_bias
    implicit none
-   integer     , intent(in)  :: ndiist, M_in, spin
+   integer     , intent(in)  :: available, M_in, spin
    logical     , intent(in)  :: bdiis_on
    LIODBLE, intent(out) :: fock(:,:)
 
    integer :: ii, jj, kk, kknew, k_slot, LWORK, INFO, ib, iend, Emin_index
-   integer :: slots(ndiist)
+   integer :: slots(available), ndiist, offset
    integer(kind=8) :: col_off, n8
    logical :: use_diag_scale
    LIODBLE :: bc, d_max, border_alpha, emat_scale
    LIODBLE, allocatable :: work(:), EMAT_aux(:,:), EMAT_work(:,:), dscale(:)
 
 
+   ndiist = available
+   if (ad_delta > 0.0d0) ndiist = ad_depth
+   offset = available - ndiist
+   if (ad_delta > 0.0d0 .and. ndiist == 1) then
+      bcoef(1) = 1.0d0
+      goto 100
+   endif
+
    ! First call to this routines gets DIIS coefficients.
    if (spin == 1) then
       allocate(EMAT_aux(ndiist+1,ndiist+1), EMAT_work(ndiist,ndiist), dscale(ndiist))
       do jj = 1, ndiist
          do ii = 1, ndiist
-            EMAT_work(ii,jj) = EMAT(ii,jj)
+            EMAT_work(ii,jj) = EMAT(offset+ii,offset+jj)
          enddo
       enddo
 

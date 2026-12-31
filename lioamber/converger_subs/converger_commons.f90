@@ -50,7 +50,7 @@ subroutine converger_options_check(energ_all_iter)
     end if
 
    ! For biased DIIS and EDIIS/ADIIS, full energy is needed.
-   if (conver_method >= 4) energ_all_iter = .true.
+   if (conver_method >= 4 .and. conver_method <= 6) energ_all_iter = .true.
 end subroutine converger_options_check
 
 subroutine converger_init( M_in, OPshell )
@@ -176,13 +176,13 @@ subroutine converger_setup(niter, M_in, dens_op, fock_op, energy, &
          ! (since Y^T * X = I). Skip the 2*M^3 Y^T*P*Y congruence completely;
          ! only materialize P'(ON) via fast DSYRK when EDIIS needs it or when
          ! 2*n_occ >= M (where full F'*P' beats low-rank (F'*C)*C^T).
-         if (((conver_method > 5) .and. (.not. diis_started)) .or. &
+         if (((conver_method == 6) .and. (.not. diis_started)) .or. &
              (2 * n_occ_on(1) >= M_in)) then
             call dens_op%Dens_build_ON(M_in, n_occ_on(1), f_occ_on, &
                                        C_on_occ(:,:,1))
          endif
          if (open_shell) then
-            if (((conver_method > 5) .and. (.not. diis_started)) .or. &
+            if (((conver_method == 6) .and. (.not. diis_started)) .or. &
                 (2 * n_occ_on(2) >= M_in)) then
                call dens_opb%Dens_build_ON(M_in, n_occ_on(2), f_occ_on, &
                                            C_on_occ(:,:,2))
@@ -216,10 +216,10 @@ subroutine converger_setup(niter, M_in, dens_op, fock_op, energy, &
       call diis_update_emat(niter, ndiist, M_in, open_shell)
       call g2g_timer_sum_pause('Conv setup - DIIS update_emat')
       ! Stores energy for bDIIS (all niter >= 1 so energy_list aligns 1-to-1 with EMAT)
-      if (conver_method > 3) call diis_update_energy(energy)
+      if (conver_method >= 4 .and. conver_method <= 6) call diis_update_energy(energy)
 
       ! EDIIS (only maintain subspace while EDIIS is still active)
-      if ((conver_method > 5) .and. (.not. diis_started)) then
+      if ((conver_method == 6) .and. (.not. diis_started)) then
          call ediis_update_energy_fock_rho(fock_op, dens_op, 1)
          if (open_shell) call ediis_update_energy_fock_rho(fock_opb, dens_opb, 2)
          call ediis_update_bmat(energy, nediist, niter, M_in, open_shell)
@@ -322,7 +322,7 @@ subroutine converger_fock(niter, M_in, fock_op, spin, n_orbs, HL_gap, Xmat)
       endif
 
       ! EDIIS
-      if (conver_method > 5) then
+      if (conver_method == 6) then
          if (ediis_on) then
             call ediis_get_new_fock(fock_work, nediist, spin)
             call fock_op%Sets_data_ON(fock_work)
@@ -368,7 +368,7 @@ subroutine select_methods(diis_on, ediis_on, bdiis_on, rollback_on, niter, verbo
 
       ! Damping the first two steps, diis afterwards (skip forced iter-2 heavy
       ! damping when warm-started near convergence, e.g. ASPC / VCINP / CDFT).
-      case (2)
+      case (2,7)
          if ((niter > 2) .or. (niter == 2 .and. diis_error < 5.0D-2)) &
             diis_on = .true.
       case (4)

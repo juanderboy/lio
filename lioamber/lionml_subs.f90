@@ -138,6 +138,7 @@ subroutine lionml_write_dull()
 
    write(*,9000) " ! -- Convergence acceleration: -- !"
    write(*,8010) inputs%conver_method, inputs%gold, inputs%diis, inputs%ndiis
+   if (inputs%conver_method == 7) write(*,'(2x,A,ES15.7,A)') "ad_cdiis_delta = ", inputs%ad_cdiis_delta, ","
    write(*,8011) inputs%hybrid_converg, inputs%good_cut, inputs%DIIS_bias
    write(*,8012) inputs%DIIS_start, inputs%bDIIS_start, inputs%level_shift
    write(*,8013) inputs%lvl_shift_en, inputs%lvl_shift_cut
@@ -339,6 +340,8 @@ subroutine lionml_write_style()
    write(*,8206) inputs%int_basis     ; write(*,8207) inputs%basis_set
    write(*,8208) inputs%fitting_set   ; write(*,8209) inputs%diis
    write(*,8210) inputs%ndiis         ; write(*,8211) inputs%gold
+   if (inputs%conver_method == 7) write(*,'(4x,A,ES15.7,A)') &
+      "║  AD-CDIIS (7) delta   ║          ", inputs%ad_cdiis_delta, "║"
    write(*,8212) inputs%told          ; write(*,8213) inputs%Etold
    write(*,8214) inputs%hybrid_converg; write(*,8215) inputs%good_cut
    write(*,8216) inputs%Rmax          ; write(*,8217) inputs%RmaxS

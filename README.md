@@ -51,6 +51,41 @@ older Sander executable, set both keywords explicitly to 3 and load the
 updated LIO libraries. Check both values in the output. Record both grid
 settings and the LIO revision when comparing trajectories across versions.
 
+## Experimental adaptive CDIIS
+
+Select adaptive CDIIS ([Chupin et al., Algorithm 4](https://doi.org/10.1051/m2an/2021069))
+in the LIO input file. Add these entries to the existing `&lio` block:
+
+```fortran
+&lio
+  conver_method = 7,
+  ad_cdiis_delta = 0.01,
+  ndiis = 15,
+&end
+```
+
+Only `conver_method = 7` is required. The optional `ad_cdiis_delta`
+defaults to 0.01 and must be strictly between zero and one. Larger
+values discard history more aggressively. The existing `ndiis` setting
+caps the history (at least one vector). Use `conver_method = 2` for
+ordinary CDIIS, the default. Modes 1–6 ignore the adaptive threshold.
+With Sander, place these settings in LIO's own input file (`lio.in`).
+
+The history keeps the current Fock and the contiguous suffix of earlier
+entries satisfying `delta * norm(previous) < norm(current)`, up to the
+existing `ndiis` limit. Norms combine both spin channels before scaling.
+Discarded entries stay out for the rest of the SCF. A single retained
+entry uses the current Fock directly. The output reports the threshold
+and each reduction in depth. SCF stopping criteria are unchanged.
+
+To run the small open-shell regression from the repository root after
+a GPU build, activate the build environment and run
+
+```sh
+gfortran -Ilioamber/obj test/test_ad_cdiis.f90 -Llioamber -llio-g2g -o /tmp/test_ad_cdiis
+/tmp/test_ad_cdiis
+```
+
 ## Overview
 
 LIO is a Quantum Mechanical software based on _Density Functional Theory_ (DFT) and real time _Time Dependent Density Functional Theory_ (TD-DFT).

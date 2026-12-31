@@ -62,7 +62,7 @@ module lionml_data
                                  lambda_LR, Ctol, save_tlr, read_other, ESAfosc
    use fstsh_data        , only: FSTSH, tsh_Enstep, type_coupling, tsh_minprob
    use converger_data    , only: DIIS, ndiis, GOLD, told, Etold, good_cut,     &
-                                 hybrid_converg, DIIS_bias, conver_method,     &
+                                 hybrid_converg, DIIS_bias, ad_cdiis_delta, conver_method,     &
                                  level_shift, lvl_shift_cut, lvl_shift_en,     &
                                  Rho_LS, nMax, DIIS_start, BDIIS_start
    use dos_data          , only: dos_calc, pdos_calc, pdos_allb
@@ -94,7 +94,7 @@ module lionml_data
                   Iexch, igrid, igrid2, initial_guess, natom, nsol, charge,    &
                   ! Convergence acceleration.
                   GOLD, told, Etold, good_cut, DIIS, ndiis, hybrid_converg,    &
-                  diis_bias, conver_method, level_shift, lvl_shift_cut,        &
+                  diis_bias, ad_cdiis_delta, conver_method, level_shift, lvl_shift_cut,        &
                   lvl_shift_en, DIIS_start, BDIIS_start,                       &
                   ! File Input/Output.
                   frestartin, style, frestart, fukui, dipole, lowdin, verbose, &
@@ -165,7 +165,7 @@ module lionml_data
 
    type lio_input_data
       ! COMMON
-      LIODBLE :: etold, gold, good_cut, rmax, rmaxs, told, DIIS_bias, &
+      LIODBLE :: etold, gold, good_cut, rmax, rmaxs, told, DIIS_bias, ad_cdiis_delta, &
                           lvl_shift_cut, lvl_shift_en, DIIS_start, bDIIS_start
       integer          :: charge, iexch, igrid, igrid2, initial_guess, natom,  &
                           ndiis, nmax, nsol, nunp, conver_method
@@ -255,6 +255,7 @@ subroutine get_namelist(lio_in)
    lio_in%nsol           = nsol          ; lio_in%nunp       = nunp
    lio_in%diis           = diis          ; lio_in%open       = open
    lio_in%hybrid_converg = hybrid_converg; lio_in%diis_bias  = diis_bias
+   lio_in%ad_cdiis_delta = ad_cdiis_delta
    lio_in%conver_method  = conver_method ;
    lio_in%level_shift    = level_shift   ; lio_in%diis_start = diis_start
    lio_in%lvl_shift_en   = lvl_shift_en  ; lio_in%bdiis_start= bdiis_start
