@@ -323,6 +323,8 @@ $(tmplist:%.o=$(OBJPATH)/%.o) : $(OBJPATH)/extern_functional.mod
 
 ################################################################################
 OBJECTS += basis_data.o
+OBJECTS += hermite_integrals.o one_electron.o
+$(OBJPATH)/one_electron.o: $(OBJPATH)/basis_data.mod $(OBJPATH)/hermite_integrals.mod
 
 tmplist := lionml_data.o SCF.o drive.o cubegen.o TD.o SCF_aux.o
 tmplist += dft_get_mm_forces.o dft_get_qm_forces.o liomain.o properties.o
