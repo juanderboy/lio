@@ -1,7 +1,7 @@
 """Validate native CPU shell PBE on the same grid and initial spin densities as PySCF."""
+import argparse
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 import numpy as np
@@ -12,17 +12,18 @@ ORBITAL = "def2-svp"
 AUX = "def2-universal-jfit"
 
 
-def setup(folder, mol, mf, dm):
+def setup(folder, mol, mf, dm, native):
     z = mol.atom_charges()
     basis = "".join("gaussian\n"+block(i, ORBITAL)+block(i, AUX) for i in sorted(set(z)))
     (folder/"basis").write_text(basis+"endbasis\n")
     with (folder/"geometry").open("w") as f:
-        print(mol.natm, len(mf.grids.weights), *mol.nelec, file=f)
+        print(mol.natm, 0 if native else len(mf.grids.weights), *mol.nelec, file=f)
         for i, coord in zip(z, mol.atom_coords()):
             print(i, *coord, file=f)
     with (folder/"input.bin").open("wb") as f:
-        mf.grids.coords.tofile(f)
-        mf.grids.weights.tofile(f)
+        if not native:
+            mf.grids.coords.tofile(f)
+            mf.grids.weights.tofile(f)
         dm.transpose(0,2,1).tofile(f)
 
 
@@ -31,6 +32,8 @@ def execute(folder, exe, mode, n, ng):
     if result.returncode:
         raise RuntimeError(result.stdout[-1500:]+result.stderr[-1500:])
     print(mode, result.stdout.splitlines()[-1], flush=True)
+    if mode == "fixed" and ng == 0:
+        ng = (folder/"grid.bin").stat().st_size // 32
     with (folder/"result.bin").open("rb") as f:
         def take(*shape):
             return np.fromfile(f, count=np.prod(shape)).reshape(shape, order="F")
@@ -50,13 +53,14 @@ def compare(label, a, b, tol):
     np.testing.assert_allclose(a, b, rtol=0, atol=tol, equal_nan=False)
 
 
-def check(exe, name, atoms, spin):
+def check(exe, name, atoms, spin, native):
     mol = gto.M(atom=atoms, unit="Angstrom", basis=ORBITAL, spin=spin, verbose=0, parse_arg=False)
     mf = dft.UKS(mol).density_fit(auxbasis=AUX, only_dfj=True)
     mf.xc = "PBE"
     mf.grids.level = 1
     mf.small_rho_cutoff = 0
-    mf.grids.build()
+    if not native:
+        mf.grids.build()
     mf.max_cycle = 150
     mf.diis_start_cycle = 0  # Include the initial commutator as in the native solver.
     mf.conv_tol = 1e-11
@@ -73,15 +77,26 @@ def check(exe, name, atoms, spin):
             channel[:, idx] *= factor
             channel *= occ/np.sum(channel*mf.get_ovlp())
     grid = mf.grids
-    print(name, mol.nao, mol.nelec, len(grid.weights), flush=True)
+    print(name, mol.nao, mol.nelec, "LIO 3" if native else "PySCF 1", flush=True)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        setup(folder, mol, mf, dm)
-        args = (mol.nao, len(grid.weights))
+        setup(folder, mol, mf, dm, native)
+        args = (mol.nao, 0 if native else len(grid.weights))
         terms, _, j, vx, rho, ao = execute(folder, exe, "fixed", *args)
+        if native:
+            raw = np.fromfile(folder/"grid.bin")
+            ng = len(raw)//4
+            grid.coords = raw[:3*ng].reshape(ng,3)
+            grid.weights = raw[3*ng:]
+            grid.non0tab = grid.make_mask(mol, grid.coords)
+            print("native points", ng, flush=True)
         ao_ref = dft.numint.eval_ao(mol, grid.coords, deriv=1)
         compare("AO and derivatives", ao, ao_ref, 1e-10)
         rho_ref = np.array([dft.numint.eval_rho(mol, ao_ref, p, xctype="GGA", hermi=1) for p in dm])
+        if native:
+            # Independent check of quadrature against the analytic overlap.
+            exact = np.einsum("sij,ji->s", dm, mf.get_ovlp())
+            compare("integrated spin counts", rho[:,0] @ grid.weights, exact, 5e-3)
         compare("rho", rho[:,0], rho_ref[:,0], 1e-9)
         compare("grad rho", rho[:,1:], rho_ref[:,1:], 1e-8)
         ref = mf.get_veff(mol, dm)
@@ -108,6 +123,10 @@ def check(exe, name, atoms, spin):
 
 
 if __name__ == "__main__":
-    exe = Path(sys.argv[1]).resolve()
-    check(exe, "water", "O 0 0 0; H 0 -.757 .587; H 0 .757 .587", 0)
-    check(exe, "FeF3", "Fe 0 0 0; F 1.8 0 0; F -.9 1.5588457268 0; F -.9 -1.5588457268 0", 5)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("--native", action="store_true")
+    options = parser.parse_args()
+    exe = options.exe.resolve()
+    check(exe, "water", "O 0 0 0; H 0 -.757 .587; H 0 .757 .587", 0, options.native)
+    check(exe, "FeF3", "Fe 0 0 0; F 1.8 0 0; F -.9 1.5588457268 0; F -.9 -1.5588457268 0", 5, options.native)

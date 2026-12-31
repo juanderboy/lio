@@ -1,7 +1,7 @@
 # Spherical shell PBE reference
 
-This separate CPU executable tests small all-electron molecules with a supplied
-grid and initial spin densities. It uses the LIO shell reader, one-electron and
+This separate CPU executable tests small all-electron molecules with a native or supplied
+grid and supplied initial spin densities. It uses the LIO shell reader, one-electron and
 density-fitting libraries, and the internal open-spin PBE derivatives for both
 singlets and open shells. The native solver builds its own Fock matrices,
 diagonalizes them and applies commutator DIIS. The standard LIOsolo and Sander
@@ -18,7 +18,16 @@ make -C liosolo/shell_pbe
 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python3 test/check_shell_pbe.py liosolo/shell_pbe/shell_pbe
 ```
 
-The test prepares def2-SVP and def2-universal-J, a shared PySCF level-1 grid,
+Append `--native` to the Python command to generate the level-3 grid in LIO
+for both fixed-density and SCF runs. PySCF reads back the fixed-mode points
+and weights. The dense reference uses GRIDLIO tables, twice Nr2, half Rm2,
+50 directions below 0.20 angstrom, and 590 on Fe or 194 elsewhere outside
+that radius. It uses the G2G CPU Becke kernel with all centers, discarding
+only zero weights. Production G2G also uses spatial screening and local
+center lists, so point counts need not match. Atomic numbers 1–54 are
+supported by the radial tables.
+
+By default the test prepares def2-SVP and def2-universal-J, a shared PySCF level-1 grid,
 and MINAO spin densities for water and sextet FeF3. The Fe guess is polarized
 before either SCF. Both DIIS histories include the first commutator.
 The test first checks AO values, derivatives, spin densities,
@@ -34,6 +43,9 @@ Check the exit status before reading any result.
 
 * `geometry` contains the atom count, point count and integer alpha and beta
   occupations on the first line, then Z and three coordinates in bohr per atom.
+  Set the point count to zero to select the native grid. In this case
+  `input.bin` contains only the initial densities. Fixed mode also writes
+  `grid.bin` with points(3,ng) followed by weights(ng) as native float64.
 * `basis` uses the external LIO format with interleaved orbital and auxiliary
   blocks. Order is atom, input shell, contraction and real spherical component
   (p in x,y,z order, higher shells in increasing m).
