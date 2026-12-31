@@ -230,8 +230,8 @@ extern "C" void g2g_parameter_init_(
   fortran_vars.nucleii = FortranMatrix<uint>(Nuc, fortran_vars.m, 1, 1);
   fortran_vars.contractions = FortranMatrix<uint>(ncont, fortran_vars.m, 1, 1);
   for (uint i = 0; i < fortran_vars.m; i++) {
-    if ((fortran_vars.contractions(i) - 1) > MAX_CONTRACTIONS)
-      throw runtime_error("Maximum functions per contraction reached!");
+    if (fortran_vars.contractions(i) == 0 || fortran_vars.contractions(i) > MAX_CONTRACTIONS)
+      throw runtime_error("Invalid primitive count for contraction!");
   }
   fortran_vars.a_values =
       FortranMatrix<double>(a, fortran_vars.m, MAX_CONTRACTIONS, ngaussians);

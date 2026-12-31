@@ -57,7 +57,7 @@ module basis_data
    ! Preset arrays
    ! nShell : Number of basis functions for each shell (s,p,d,f)
    ! nShelld: Number of auxiliary basis functions for each shell (s,p,d,f)
-   ! max_c_per_atom: Maximum number of contractions for a single function.
+   ! max_c_per_atom: Storage width in primitives per contracted function.
    ! max_f_per_atom: Maximum number of functions for a single atom.
    integer :: nShell(0:4)
    integer :: nShelld(0:4)
@@ -148,12 +148,15 @@ subroutine basis_init(basis_name, fitting_name, n_atoms, atom_Z, out_stat)
 
    integer         , intent(in)    :: n_atoms, atom_Z(n_atoms)
    integer         , intent(out)   :: out_stat
-   character(len=*), intent(inout) :: basis_name, fitting_name
+   character(len=*), intent(in) :: basis_name, fitting_name
 
    integer :: icount, iostat
+   character(len=512) :: orbital_path, auxiliary_path
    integer, allocatable :: atom_count(:)
    logical, allocatable :: atom_basis_chk(:), atom_fitting_chk(:)
 
+   orbital_path = basis_name
+   auxiliary_path = fitting_name
    out_stat = 0
    allocate(atom_count(0:120), atom_basis_chk(0:120), atom_fitting_chk(0:120))
 
@@ -161,18 +164,24 @@ subroutine basis_init(basis_name, fitting_name, n_atoms, atom_Z, out_stat)
    ! correctly asses the sizes of M and Md
    atom_count = 0
    do icount = 1, n_atoms
+      if (atom_Z(icount) < 1 .or. atom_Z(icount) > 118) then
+         write(*,*) "Invalid atomic number at QM center", icount, atom_Z(icount)
+         out_stat = 1
+         return
+      endif
       atom_count(atom_Z(icount)) = atom_count(atom_Z(icount)) + 1
    enddo
 
    call basis_set_size(M, Md, max_f_per_atom, max_c_per_atom, atom_basis_chk,  &
-                       atom_fitting_chk, basis_name, fitting_name, atom_count, &
+                       atom_fitting_chk, orbital_path, auxiliary_path, atom_count, &
                        atom_Z, n_atoms, int_basis, iostat)
    if (iostat .gt. 0) then
       out_stat = 1
       return
    endif
 
-   call check_basis(atom_basis_chk, atom_fitting_chk, n_atoms, atom_Z, iostat)
+   call check_basis(atom_basis_chk, atom_fitting_chk, n_atoms, atom_Z, iostat, &
+                    orbital_path, auxiliary_path)
    if (iostat .gt. 0) then
       out_stat = 2
       return
@@ -186,27 +195,26 @@ subroutine basis_init(basis_name, fitting_name, n_atoms, atom_Z, out_stat)
             nnps(n_atoms), nnpp(n_atoms), nnpd(n_atoms), natomc(n_atoms), &
             jatc(n_atoms,n_atoms))
 
-   ! Initializes everything to 0.
-   c  = 0.0D0 ; a  = 0.0D0; nCont  = 0; ang_mom  = 0; nuc  = 0; af = 0.0D0
-   cd = 0.0D0 ; ad = 0.0D0; nContd = 0; ang_momd = 0; nucd = 0
+   af = 0.0D0
 
    nns  = 0 ; nnp  = 0  ; nnd  = 0 ; natomc = 0
    nnps = 0 ; nnpp = 0  ; nnpd = 0 ; jatc   = 0
 
 
    if (int_basis) then
-      call read_basis_internal(basis_name, fitting_name, M, Md, n_atoms, norm, &
+      call read_basis_internal(orbital_path, auxiliary_path, M, Md, n_atoms, norm, &
                                max_f_per_atom, max_c_per_atom, atom_Z, c_raw,  &
                                c, a, cd, ad, nCont, nContd, ang_mom, ang_momd, &
                                Nuc, Nucd, atmin, nns, nnp, nnd, nShell,        &
                                nShelld, iostat)
    else
-      call read_basis_external(basis_name, M,Md, n_atoms, norm, max_f_per_atom,&
+      call read_basis_external(orbital_path, M,Md, n_atoms, norm, max_f_per_atom,&
                                max_c_per_atom, atom_Z, c_raw, c, a, cd, ad,    &
                                nCont, nContd, ang_mom, ang_momd, Nuc, Nucd,    &
                                atmin, nns, nnp, nnd, nShell, nShelld, iostat)
    endif
    if (iostat .gt. 0) then
+      call basis_deinit()
       out_stat = 3
       return
    endif
@@ -218,7 +226,8 @@ subroutine basis_init(basis_name, fitting_name, n_atoms, atom_Z, out_stat)
                       ang_momd, nShelld)
 
    ! Sets MM and MMd
-   MM = M *(M +1) / 2 ; MMd = Md *(Md +1) / 2 
+   MM = int(int(M,8)*(M+1_8)/2)
+   MMd = int(int(Md,8)*(Md+1_8)/2)
 
    deallocate(atom_count, atom_basis_chk, atom_fitting_chk, ang_mom, ang_momd)
 end subroutine basis_init
@@ -226,7 +235,7 @@ end subroutine basis_init
 subroutine basis_deinit()
    use basis_data, only: Nuc, Nucd, nCont, nContd, a, c, ad, cd, atmin, nns, &
                          nnp, nnd, af, Gchol, indexii, indexiid, natomc,     &
-                         jatc, nnps, nnpp, nnpd, c_raw
+                         jatc, nnps, nnpp, nnpd, c_raw, ang_mom, ang_momd
 
    implicit none
 
@@ -258,6 +267,8 @@ subroutine basis_deinit()
 
    ! Ehrenfest and LR-TDDFT
    if (allocated(c_raw)) deallocate(c_raw)
+   if (allocated(ang_mom)) deallocate(ang_mom)
+   if (allocated(ang_momd)) deallocate(ang_momd)
 
 end subroutine basis_deinit
 
@@ -315,213 +326,173 @@ subroutine basis_set_size(basis_size, aux_size, max_f_per_atom, max_c_per_atom,&
                                        atom_fit_done(0:120)
    character(len=*), intent(inout)  :: basis_file, fitting_file
 
-   logical              :: file_exists
-   integer              :: file_uid = TMP_OPEN_UID
-   integer              :: file_iostat, icount, iatom, nraw, ncon
-   character(len=20)    :: start_str
-   character(len=150)   :: lio_dir, line_read
-   integer, allocatable :: l_of_func(:)
+   ! G2G and ECP work arrays have room for 13 primitives per contraction.
+   ! Keep this in sync with MAX_CONTRACTIONS in g2g/common.h.
+   integer, parameter :: max_primitives = 13
+   integer :: ios
+   character(len=512) :: lio_dir
 
-   allocate(l_of_func(MAX_CONTRACT))
-   l_of_func  = 0
-   iostatus   = 0
+   atom_bas_done = .false.
+   atom_fit_done = .false.
    basis_size = 0
-   aux_size   = 0
-
-   if (.not. use_internal) then
-      ! Read basis from external input basis file.
-      inquire(file = basis_file, exist = file_exists)
-      if (.not. file_exists) then
-         write(*,'(A)') "  Error: Basis set file ", trim(basis_file), &
-                        " not found."
+   aux_size = 0
+   max_f_per_atom = 0
+   max_c_per_atom = max_primitives
+   iostatus = 0
+   if (use_internal) then
+      call get_environment_variable("LIOHOME", lio_dir, status=ios)
+      if (ios /= 0 .or. len_trim(lio_dir) == 0) then
+         write(*,*) "Invalid LIOHOME for internal basis files"
          iostatus = 1
          return
       endif
-      open(unit = file_uid, file= basis_file, iostat = file_iostat)
-      read(file_uid, '(A8)') start_str
-
-      do while (start_str .ne. "endbasis")
-         read(file_uid,*) iatom, nraw, ncon
-         if (max_f_per_atom .lt. nraw) max_f_per_atom = nraw
-         if (max_c_per_atom .lt. ncon) max_c_per_atom = ncon
-         if (ncon .gt. MAX_CONTRACT) then
-            write(*,'(A)') "  Error: Atom has more contractions than the &
-                           &maximum allowed (", MAX_CONTRACT,")."
-            iostatus = 2
-            return
-         endif
-
-         ! Only needs to read angular momenta for each contraction, the rest is
-         ! skipped.
-         read(file_uid,*)
-         read(file_uid,*) (l_of_func(icount), icount=1, ncon)
-         if (any(atom_Z == iatom)) then
-            do icount = 1, ncon
-               basis_size = basis_size &
-                          + ANG_DEG(l_of_func(icount)) * atom_count(iatom)
-            enddo
-         endif
-         do icount = 1, nraw
-            read(file_uid,*)
-         enddo
-         atom_bas_done(iatom) = .true.
-
-         ! Reads auxiliary basis set for an atom doing the same as before.
-         read(file_uid,*) iatom, nraw, ncon
-         if (max_f_per_atom .lt. nraw) max_f_per_atom = nraw
-         if (max_c_per_atom .lt. ncon) max_c_per_atom = ncon
-         if (ncon .gt. MAX_CONTRACT) then
-            write(*,'(A)') "  Error: Atom has more contractions than the &
-                           &maximum allowed (", MAX_CONTRACT,")."
-            iostatus = 2
-            return
-         endif
-
-         read(file_uid,*)
-         read(file_uid,*) (l_of_func(icount), icount=1, ncon)
-         if (any(atom_Z == iatom)) then
-            do icount = 1, ncon
-               aux_size = aux_size &
-                          + ANG_DEG(l_of_func(icount)) * atom_count(iatom)
-            enddo
-         endif
-         do icount = 1, nraw
-            read(file_uid,*)
-         enddo
-         atom_fit_done(iatom) = .true.
-
-         read(file_uid, '(A8)') start_str
-      enddo
-      close(file_uid)
+      if (len_trim(lio_dir)+len("/dat/basis/")+len_trim(basis_file) > len(basis_file) .or. &
+          len_trim(lio_dir)+len("/dat/basis/fitting/")+len_trim(fitting_file) > len(fitting_file)) then
+         write(*,*) "Basis file path too long"
+         iostatus = 1
+         return
+      endif
+      basis_file = trim(lio_dir)//"/dat/basis/"//basis_file
+      fitting_file = trim(lio_dir)//"/dat/basis/fitting/"//fitting_file
+      call scan_file(basis_file, .false.)
+      if (iostatus == 0) call scan_file(fitting_file, .true.)
    else
-      ! Reads from LIO internal basis set files.
-      call getenv("LIOHOME", lio_dir)
-      if (lio_dir == "") then
-         write(*,'(A)') "  Error: LIOHOME not set. Cannot use internal basis", &
-                        " files. Either set LIOHOME to your LIO installation", &
-                        " directory or use an external basis set file."
-         iostatus = 2
-         return
-      endif
-      basis_file   = trim(lio_dir) // "/dat/basis/" // basis_file
-      fitting_file = trim(lio_dir) // "/dat/basis/fitting/" // fitting_file
-
-      ! Checks file existence.
-      inquire(file = basis_file, exist = file_exists)
-      if (.not. file_exists) then
-         write(*,'(A)') "  Error: Basis set file ", trim(basis_file), &
-                        " not found."
-         iostatus = 1
-         return
-      endif
-      inquire(file = fitting_file, exist = file_exists)
-      if (.not. file_exists) then
-         write(*,'(A)') "  Error: Fitting set file ", trim(fitting_file), &
-                        " not found."
-         iostatus = 1
-         return
-      endif
-
-      ! Reads basis set data.
-      ! Skips empty lines and those starting with # (comments)
-      open(unit = file_uid, file= basis_file, iostat = file_iostat)
-      line_read = ""
-      do while (line_read == "")
-         read(file_uid,*) line_read
-         read(line_read, '(A1)') start_str
-         if (start_str == "#") line_read = ""
-      enddo
-      read(line_read, '(A8)') start_str
-
-      do while (start_str .ne. "endbasis")
-         read(file_uid,*) iatom, nraw, ncon
-         if (max_f_per_atom .lt. nraw) max_f_per_atom = nraw
-         if (max_c_per_atom .lt. ncon) max_c_per_atom = ncon
-         if (ncon .gt. MAX_CONTRACT) then
-            write(*,'(A)') "  Error: Atom has more contractions than the &
-                           &maximum allowed (", MAX_CONTRACT,")."
-            iostatus = 2
-            return
-         endif
-
-         ! Only needs to read angular momenta for each contraction, the rest is
-         ! skipped.
-         read(file_uid,*)
-         read(file_uid,*) (l_of_func(icount), icount=1, ncon)
-         if (any(atom_Z == iatom)) then
-            do icount = 1, ncon
-               basis_size = basis_size &
-                          + ANG_DEG(l_of_func(icount)) * atom_count(iatom)
-            enddo
-         endif
-         do icount = 1, nraw
-            read(file_uid,*)
-         enddo
-         atom_bas_done(iatom) = .true.
-
-         ! Skips empty lines or those starting with #.
-         line_read = ""
-         do while (line_read == "")
-            read(file_uid,*) line_read
-            read(line_read, '(A1)') start_str
-            if (start_str == "#") line_read = ""
-         enddo
-         read(line_read, '(A8)') start_str
-      enddo
-      close(file_uid)
-
-      ! Reads fitting set data.
-      ! Skips empty lines or those starting with #.
-      open(unit = file_uid, file= fitting_file, iostat = file_iostat)
-      line_read = ""
-      do while (line_read == "")
-         read(file_uid,*) line_read
-         read(line_read, '(A1)') start_str
-         if (trim(start_str) == "#") line_read = ""
-      enddo
-      read(line_read, '(A8)') start_str
-
-      do while (start_str .ne. "endbasis")
-         read(file_uid,*) iatom, nraw, ncon
-         if (max_f_per_atom .lt. nraw) max_f_per_atom = nraw
-         if (max_c_per_atom .lt. ncon) max_c_per_atom = ncon
-         if (ncon .gt. MAX_CONTRACT) then
-            write(*,'(A)') "  Error: Atom has more contractions than the &
-                           &maximum allowed (", MAX_CONTRACT,")."
-            iostatus = 2
-            return
-         endif
-
-         ! Only needs to read angular momenta for each contraction, the rest is
-         ! skipped.
-         read(file_uid,*)
-         read(file_uid,*) (l_of_func(icount), icount=1, ncon)
-         if (any(atom_Z == iatom)) then
-            do icount = 1, ncon
-               aux_size = aux_size &
-                          + ANG_DEG(l_of_func(icount)) * atom_count(iatom)
-            enddo
-         endif
-         do icount = 1, nraw
-            read(file_uid,*)
-         enddo
-         atom_fit_done(iatom) = .true.
-
-         ! Skips empty lines or those starting with #.
-         line_read = ""
-         do while (line_read == "")
-            read(file_uid,*) line_read
-            read(line_read, '(A1)') start_str
-            if (trim(start_str) == "#") line_read = ""
-         enddo
-         read(line_read, '(A8)') start_str
-      enddo
-      close(file_uid)
+      fitting_file = basis_file
+      call scan_file(basis_file, .false.)
    endif
-   deallocate(l_of_func)
+
+contains
+   subroutine scan_file(path, auxiliary)
+      character(*), intent(in) :: path
+      logical, intent(in) :: auxiliary
+      integer :: unit, stat
+      character(150) :: marker
+
+      open(newunit=unit, file=path, status="old", action="read", iostat=stat)
+      if (stat /= 0) then
+         write(*,*) "Cannot open basis file ", trim(path)
+         iostatus = 1
+         return
+      endif
+      do
+         if (use_internal) then
+            read(unit,*,iostat=stat) marker
+            if (stat /= 0) exit
+            if (marker(1:1) == "#") cycle
+         else
+            read(unit,'(A8)',iostat=stat) marker
+            if (stat /= 0) exit
+         endif
+         if (marker == "endbasis") exit
+         if (.not. auxiliary) call scan_block(unit, path, "orbital", atom_bas_done, basis_size)
+         if (iostatus /= 0) exit
+         ! External files interleave orbital and fitting blocks.
+         if (auxiliary .or. .not. use_internal) call scan_block(unit, path, "auxiliary", atom_fit_done, aux_size)
+         if (iostatus /= 0) exit
+      enddo
+      close(unit)
+      if (stat /= 0) then
+         write(*,*) "Missing endbasis in ", trim(path)
+         iostatus = 2
+      endif
+   end subroutine scan_file
+
+   subroutine scan_block(unit, path, role, covered, total)
+      use ieee_arithmetic, only: ieee_is_finite, ieee_value, ieee_quiet_nan
+      integer, intent(in) :: unit
+      character(*), intent(in) :: path, role
+      logical, intent(inout) :: covered(0:120)
+      integer, intent(inout) :: total
+      integer :: z, nraw, ncon, i, stat, center
+      integer, allocatable :: lengths(:), angular(:)
+      integer(kind=8) :: count
+      LIODBLE :: exponent, coefficient
+
+      iostatus = 2
+      z = -1
+      nraw = 0
+      ncon = 0
+      read(unit,*,iostat=stat) z, nraw, ncon
+      if (stat /= 0 .or. z < 1 .or. z > 118 .or. ncon < 1 .or. nraw < ncon) then
+         write(*,*) "Invalid ", role, " basis header in ", trim(path), " Z, primitives, contractions:", z,nraw,ncon
+         return
+      endif
+      if (covered(z)) then
+         write(*,*) "Duplicate ", role, " basis for Z=", z, " in ", trim(path)
+         return
+      endif
+      if (ncon > MAX_CONTRACT) then
+         if (atom_count(z) /= 0) then
+            write(*,*) "Too many contractions in ",role," basis ",trim(path)," Z=",z," limit=",MAX_CONTRACT
+            return
+         endif
+         ! An unselected element may exceed the active shell limit (e.g. UGBS).
+         ! Its header still has to be read by the second pass.
+      endif
+      allocate(lengths(ncon), angular(ncon), stat=stat)
+      if (stat /= 0) then
+         write(*,*) "Cannot allocate shell metadata in ", trim(path)
+         return
+      endif
+      lengths = 0
+      angular = -1
+      read(unit,*,iostat=stat) lengths
+      if (stat /= 0 .or. any(lengths < 1) .or. sum(int(lengths,8)) /= nraw) then
+         write(*,*) "Invalid primitive counts in ", role, " basis ", trim(path), " Z=", z
+         return
+      endif
+      read(unit,*,iostat=stat) angular
+      if (stat /= 0 .or. any(angular < 0)) then
+         write(*,*) "Invalid angular momentum in ", role, " basis ", trim(path), " Z=", z
+         return
+      endif
+      ! Files can contain higher shells for elements absent from the molecule.
+      if (atom_count(z) > 0) then
+         center = findloc(atom_Z, z, dim=1)
+         do i = 1, ncon
+            if (angular(i) > 2) then
+               write(*,*) "Unsupported angular momentum in ",role," basis ",trim(path), &
+                          " Z=",z," center=",center," l=",angular(i)
+               return
+            endif
+            if (lengths(i) > max_primitives) then
+               write(*,*) "Too many primitives in ",role," basis ",trim(path), &
+                          " Z=",z," center=",center," count=",lengths(i)," limit=",max_primitives
+               return
+            endif
+         enddo
+         count = total + int(atom_count(z),8)*sum(ANG_DEG(angular))
+         if (count > huge(total)) then
+            write(*,*) "Too many functions in ",role," basis ",trim(path)
+            return
+         endif
+         if (count*(count+1)/2 > huge(total)) then
+            write(*,*) "Packed matrix too large for ",role," basis ",trim(path)
+            return
+         endif
+         total = int(count)
+      endif
+
+      do i = 1, nraw
+         exponent = 0
+         coefficient = ieee_value(0.0d0, ieee_quiet_nan)
+         read(unit,*,iostat=stat) exponent, coefficient
+         if (stat /= 0 .or. .not. ieee_is_finite(exponent) .or. exponent <= 0 .or. &
+             .not. ieee_is_finite(coefficient)) then
+            write(*,*) "Invalid primitive in ",role," basis ",trim(path)," Z=",z," row=",i
+            return
+         endif
+      enddo
+      ! One length and angular momentum per shell, at least one primitive per shell.
+      ! The separate coefficient stride matches the G2G view (max_primitives).
+      max_f_per_atom = max(max_f_per_atom, nraw)
+      covered(z) = .true.
+      iostatus = 0
+   end subroutine scan_block
 end subroutine basis_set_size
 
-subroutine check_basis(atom_bas_done, atom_fit_done, n_atoms, atom_Z, iostatus)
+subroutine check_basis(atom_bas_done, atom_fit_done, n_atoms, atom_Z, iostatus, &
+                       orbital_path, auxiliary_path)
    use fileio, only: atom_name
 
    implicit none
@@ -529,6 +500,7 @@ subroutine check_basis(atom_bas_done, atom_fit_done, n_atoms, atom_Z, iostatus)
    logical, intent(in)  :: atom_bas_done(0:120), atom_fit_done(0:120)
    integer, intent(out) :: iostatus
 
+   character(*), optional, intent(in) :: orbital_path, auxiliary_path
    integer          :: iatom
    character(len=3) :: iatom_name
 
@@ -536,17 +508,15 @@ subroutine check_basis(atom_bas_done, atom_fit_done, n_atoms, atom_Z, iostatus)
    do iatom = 1, n_atoms
       if ( .not. atom_bas_done(atom_Z(iatom)) ) then
          call atom_name(atom_Z(iatom), iatom_name)
-         write(*,'(A)') "  Error: Basis set not found for ", &
-                        trim(iatom_name), "."
+         write(*,*) "Missing orbital basis for ", trim(iatom_name), " Z=", atom_Z(iatom), " center=", iatom
+         if (present(orbital_path)) write(*,*) "Table: ", trim(orbital_path)
          iostatus = 1
-         return
       endif
       if ( .not. atom_fit_done(atom_Z(iatom)) ) then
          call atom_name(atom_Z(iatom), iatom_name)
-         write(*,'(A)') "  Error: Fitting set not found for ", &
-                        trim(iatom_name), "."
+         write(*,*) "Missing auxiliary basis for ", trim(iatom_name), " Z=", atom_Z(iatom), " center=", iatom
+         if (present(auxiliary_path)) write(*,*) "Table: ", trim(auxiliary_path)
          iostatus = 1
-         return
       endif
    enddo
 end subroutine check_basis
@@ -586,9 +556,17 @@ subroutine read_basis_external(basis_file, n_funcs, n_fits, n_atoms, normalize,&
    integer         , allocatable :: n_cont_func(:), ang_mom(:)
    LIODBLE, allocatable :: expo_temp(:), coef_temp(:)
 
-   allocate(n_cont_func(max_con_per_atom)   , ang_mom(max_con_per_atom)   , &
+   allocate(n_cont_func(max_fun_per_atom), ang_mom(max_fun_per_atom), &
             expo_temp(max_fun_per_atom)     , coef_temp(max_fun_per_atom) , &
             basis_done(n_atoms)             , fitting_done(n_atoms))
+   iostatus = 0
+   nshell = 0
+   nshelld = 0
+   coef = 0
+   coefd = 0
+   expo = 0
+   expod = 0
+   craw = 0
    basis_done   = .false.
    fitting_done = .false.
    min_exp      = 100000.0D0
@@ -677,6 +655,7 @@ subroutine read_basis_external(basis_file, n_funcs, n_fits, n_atoms, normalize,&
                   else
                      do icount =1, n_cont_func(icont)
                         index = index +1
+                        craw(n_orig, icount) = coef_temp(index)
                         coef(n_orig, icount) = coef_temp(index)
                         expo(n_orig, icount) = expo_temp(index)
                      enddo
@@ -764,6 +743,11 @@ subroutine read_basis_external(basis_file, n_funcs, n_fits, n_atoms, normalize,&
    enddo
    read(file_uid,'(A8)') start_str
    enddo
+   close(file_uid)
+   if (n_orig /= n_funcs .or. n_aux /= n_fits) then
+      write(*,*) "Inconsistent orbital or auxiliary function count in ",trim(basis_file)
+      iostatus = 1
+   endif
 end subroutine read_basis_external
 
 subroutine read_basis_internal(basis_file, fitting_file, n_funcs, n_fits,     &
@@ -803,9 +787,17 @@ subroutine read_basis_internal(basis_file, fitting_file, n_funcs, n_fits,     &
    integer         , allocatable :: n_cont_func(:), ang_mom(:)
    LIODBLE, allocatable :: expo_temp(:), coef_temp(:)
 
-   allocate(n_cont_func(max_con_per_atom +1), ang_mom(max_con_per_atom +1), &
+   allocate(n_cont_func(max_fun_per_atom), ang_mom(max_fun_per_atom), &
             expo_temp(max_fun_per_atom)     , coef_temp(max_fun_per_atom) , &
             basis_done(n_atoms)             , fitting_done(n_atoms))
+   iostatus = 0
+   nshell = 0
+   nshelld = 0
+   coef = 0
+   coefd = 0
+   expo = 0
+   expod = 0
+   craw = 0
    basis_done   = .false.
    fitting_done = .false.
    min_exp      = 100000.0D0
@@ -902,6 +894,7 @@ subroutine read_basis_internal(basis_file, fitting_file, n_funcs, n_fits,     &
                   else
                      do icount =1, n_cont_func(icont)
                         index = index +1
+                        craw(n_orig, icount) = coef_temp(index)
                         coef(n_orig, icount) = coef_temp(index)
                         expo(n_orig, icount) = expo_temp(index)
                      enddo
@@ -1020,6 +1013,11 @@ subroutine read_basis_internal(basis_file, fitting_file, n_funcs, n_fits,     &
       read(line_read, '(A8)') start_str
    enddo
 
+   close(file_uid)
+   if (n_orig /= n_funcs .or. n_aux /= n_fits) then
+      write(*,*) "Inconsistent orbital or auxiliary function count in ",trim(basis_file)
+      iostatus = 1
+   endif
 end subroutine read_basis_internal
 
 subroutine reorder_basis(expon, coeff, atom_of_funct, n_cont, mixed_index, &

@@ -103,7 +103,9 @@
        bECP=0.d0
        aECP=0.d0
 
+       if (ecptypes < 1 .or. ecptypes > size(ZlistECP)) error stop "Invalid number of ECP types"
        DO i=1,ecptypes
+          if (ZlistECP(i) < 1 .or. ZlistECP(i) > size(Zcore)) error stop "Invalid ECP atomic number"
           ppotati=0 !cantidad de atomos de un tipo con pseudopotencial
           CALL asignacion(ZlistECP(i),simb) !Toma el numero atomico (Z)  obtiene el simbolo del elemento en mayusculas (simb)
           CALL dataECPelement(ZlistECP(i),simb) !lee los valores del pseudopotencial para el "elemento" pedido
@@ -188,7 +190,7 @@
            WRITE(*,*) "check ",TRIM(lio),"/dat/ECP/"
          ENDIF
 
-         STOP
+         error stop "Missing ECP parameter file"
 
         ELSE
          IF (tipeECP.EQ."USSERDEF") THEN
@@ -202,9 +204,12 @@
           READ(7,*) simbolo
           IF (simbolo.EQ.elemento) THEN !lee linea por linea hasta encontrar el atomo que busca 
            found=.false.       
-           READ(7,*) boba, Lmax(Z), Zcore(Z) 
+           READ(7,*) boba, Lmax(Z), Zcore(Z)
+           if (Lmax(Z) < 0 .or. Lmax(Z) > ubound(nECP,2)) error stop "Invalid ECP angular momentum"
            READ(7,*)
            READ(7,*) expnumbersECP(Z,Lmax(Z))
+            if (expnumbersECP(Z,Lmax(Z)) < 0 .or. expnumbersECP(Z,Lmax(Z)) > size(nECP,3)) &
+               error stop "Invalid ECP term count"
 
            DO u=1, expnumbersECP(Z,Lmax(Z))
             READ(7,*) nECP(Z,Lmax(Z),u), bECP(Z,Lmax(Z),u), aECP(Z,Lmax(Z),u)
@@ -213,6 +218,8 @@
            DO l=0, Lmax(Z)-1 !repite para l=0 hasta Lmax-1
             READ(7,*)
             READ(7,*) expnumbersECP(Z,l)
+            if (expnumbersECP(Z,l) < 0 .or. expnumbersECP(Z,l) > size(nECP,3)) &
+               error stop "Invalid ECP term count"
             DO u=1, expnumbersECP(Z,l)
              READ(7,*) nECP(Z,l,u), bECP(Z,l,u), aECP(Z,l,u)
             END DO
@@ -224,7 +231,7 @@
            ELSE
              WRITE(*,*) "check ",TRIM(lio),"/dat/ECP/",tipeECP
            END IF
-           STOP
+           error stop "Missing ECP element"
           ENDIF
          ENDDO
          CLOSE(7)

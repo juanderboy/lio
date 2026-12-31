@@ -69,8 +69,8 @@ extern "C" void aint_parameter_init_(const unsigned int& Md,
   integral_vars.contractions_dens =
       G2G::FortranMatrix<uint>(ncontd, integral_vars.m_dens, 1, 1);
   for (uint i = 0; i < integral_vars.m_dens; i++) {
-    if ((integral_vars.contractions_dens(i) - 1) > MAX_CONTRACTIONS)
-      throw runtime_error("Maximum functions per contraction reached!");
+    if (integral_vars.contractions_dens(i) == 0 || integral_vars.contractions_dens(i) > MAX_CONTRACTIONS)
+      throw runtime_error("Invalid primitive count for contraction!");
   }
   uint num_dens_gauss = 0, num_s_gauss = 0, num_p_gauss = 0;
   for (uint i = 0; i < integral_vars.s_funcs_dens; i++) {

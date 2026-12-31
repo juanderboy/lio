@@ -5,6 +5,20 @@ LIO Project
 
 [Analytic PBE quadrature gradients on CPU and CUDA](docs/pbe_gradient.md)
 
+## Basis input checks
+
+LIO checks orbital and fitting coverage independently for every QM center
+before starting the SCF. For example, the bundled TZVP orbital table lacks
+Fe. The DZVP orbital and DZVP Coulomb Fitting tables both include Fe.
+For the current s/p/d implementation, each contracted function can contain
+up to 13 primitives. A higher shell on an element absent from the molecule
+does not prevent loading the table. ECP parameters are selected separately.
+
+Run `python3 test/test_basis_reader.py` with gfortran to exercise both
+input formats with bounds checking. After building LIOsolo and sourcing
+the build environment, run `python3 test/test_basis_errors.py` to check
+that missing bases and invalid ECP inputs stop the process before SCF.
+
 ## GPU memory for the XC grid
 
 LIOsolo and Sander default to `free_global_memory=-2` in the `&lio`

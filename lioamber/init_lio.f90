@@ -158,14 +158,11 @@ subroutine init_lio_common(natomin, Izin, nclatom, callfrom)
     ! NOTES: Ngrid may be set to 0  in the case of Numerical Integration. For  !
     ! large systems, ng2 may result in <0 due to overflow.                     !
     call basis_init(basis_set, fitting_set, natom, Iz, iostat)
+    if (iostat /= 0) error stop "LIO basis initialization failed"
     
     ! TBDFT: Updating M for TBDFT calculations
     M_f = M
     if (tbdft_calc /= 0) M_f = M + MTB
-
-    if (iostat > 0) then
-      stop
-    endif
 
     allocate(d(natom, natom), v(ntatom,3), Em(ntatom), Rm(ntatom))
     allocate(Fmat_vec(MM), Fmat_vec2(MM), Pmat_vec(MM), Hmat_vec(MM), &
