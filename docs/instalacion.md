@@ -66,6 +66,10 @@ ldd "$(command -v sander)" | grep -E 'g2g|cuda|not found'
 
 This option builds LIO and the Sander target. Keep the entire build tree because Sander loads libraries relative to it. CMake receives `LIOHOME` and `FORCE_EXTERNAL_LIBS=lio`. The `CUDA=FALSE` setting applies to AmberTools. LIO performs electronic structure calculations on the GPU. Verify that `libg2g.so` and `liblio-g2g.so` resolve to the new installation. Activate any private dependencies in each session.
 
+## CPU threads for GPU runs
+
+The GPU activation script defaults to up to four OpenMP and OpenBLAS threads. It respects existing settings. For unset values it uses the available CPU count, the Slurm allocation per task (one if unspecified in a job), the OpenMP thread limit and the first OpenMP team size. Explicit values take precedence. Set them before starting Sander or LIOsolo. To compare a single BLAS thread with the default, run the same input with `OPENBLAS_NUM_THREADS=1` prefixed to the command. Activation affects other programs in that shell as well.
+
 ## Installation checks
 
 The water test checks convergence, energy, Fukui indices, Mulliken populations, forces and dipole. GPU builds also require a device identification message. On Ubuntu 22.04 under WSL2 with GCC 11.4, an RTX 5070 and CUDA 13.0, both calculations converged in 13 iterations. The CPU and GPU energies were −76.066854 and −76.066859 Ha, respectively. Both passed all five reference checks. After the dependency check, build and run the test to verify the installation.

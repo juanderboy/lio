@@ -147,6 +147,20 @@ make -j"$jobs" liosolo "${opts[@]}" > "$prefix/make.log" 2>&1 || { tail -20 "$pr
   if [[ $mode == gpu ]]; then
     printf 'export CUDA_HOME=%q\n' "$CUDA_HOME"
     echo 'export LD_LIBRARY_PATH="$CUDA_HOME/lib64:${LD_LIBRARY_PATH:-}"'
+    cat <<'LIO_GPU_THREADS'
+# GPU runs use up to four CPU threads by default. Keep explicit settings.
+_lio_threads=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc 2>/dev/null || echo 1)
+(( _lio_threads <= 4 )) || _lio_threads=4
+for _lio_limit in "${SLURM_CPUS_PER_TASK:-${SLURM_JOB_ID:+1}}" "${OMP_THREAD_LIMIT:-}" "${OMP_NUM_THREADS:-}"; do
+    _lio_limit=${_lio_limit%%,*}
+    if [[ $_lio_limit =~ ^[1-9][0-9]*$ ]] && (( _lio_limit < _lio_threads )); then
+        _lio_threads=$_lio_limit
+    fi
+done
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-$_lio_threads}"
+export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-$_lio_threads}"
+unset _lio_limit _lio_threads
+LIO_GPU_THREADS
   fi
   printf 'source %q\n' "$LIOHOME/liohome.sh"
 } > "$prefix/activate.sh"
