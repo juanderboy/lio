@@ -16,6 +16,8 @@ subroutine dft_get_qm_forces(dxyzqm)
    use dftd3      , only: dftd3_gradients
    use excited_data,only: for_exc, excited_forces
    use extern_functional_subs, only: exact_exchange_forces
+   use garcha_mod, only: force_output_pending
+   use fileio, only: write_forces
    use gpu_timers_interface
    use gpu_interface
    implicit none
@@ -114,6 +116,12 @@ subroutine dft_get_qm_forces(dxyzqm)
                                             3242, first_step)
 
    if (nsol.le.0) call g2g_timer_sum_stop('Forces')
+
+   if (force_output_pending .and. nsol == 0) then
+      open(unit=123, file='forces')
+      call write_forces(dxyzqm, natom, 0, 123)
+      force_output_pending = .false.
+   endif
 
    ! FFR: No other place for this to go right now.
    if ( first_step ) first_step = .false.

@@ -17,6 +17,7 @@
 !%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%!
 subroutine lio_defaults()
 
+    use garcha_mod, only : sander_gradients, force_output_pending
     use garcha_mod, only : fcoord, OPEN, VCINP, Iexch, restart_freq, NUNP,     &
                            frestartin, IGRID, frestart, energy_freq, charge,   &
                            MEMO, writeforces, watermod, little_cube_size,      &
@@ -66,6 +67,8 @@ subroutine lio_defaults()
     Dbug = .false.                 ;
 
 !   Write options and Restart options.
+    sander_gradients = .false.
+    force_output_pending = .false.
     writexyz       = .true.        ; frestart           = 'restart.out' ;
     VCINP          = .false.       ; frestartin         = 'restart.in'  ;
     restart_freq   = 0             ; writeforces        = .false.       ;
@@ -361,7 +364,7 @@ subroutine init_lio_amber(natomin, Izin, nclatom, charge_i, basis_i, output_i, &
 
    use garcha_mod    , only: fcoord, OPEN, charge, propagator, NBCH,&
                              VCINP, writexyz, frestart, frestartin, IGRID,     &
-                             IGRID2, nunp, iexch
+                             IGRID2, nunp, iexch, sander_gradients
    use properties_data,only: fmulliken
    use td_data       , only: tdrestart, tdstep, ntdstep, timedep, writedens
    use field_data    , only: field, a0, epsilon, Fx, Fy, Fz
@@ -433,6 +436,8 @@ subroutine init_lio_amber(natomin, Izin, nclatom, charge_i, basis_i, output_i, &
 
    ! Initializes LIO. The last argument indicates LIO is not being used alone.
    call init_lio_common(natomin, Izin, nclatom, 1)
+
+   sander_gradients = .true.
 
    ! Dummy lines to avoid warnings from deprecated variables.
    output_i       = "banana"; idip_i  = 0       ; dgtrig_i = 0.0D0

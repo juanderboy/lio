@@ -8,6 +8,8 @@ subroutine dft_get_mm_forces(dxyzcl, dxyzqm)
    use lj_switch , only: ljs_gradients_qmmm
    use excited_data,only: excited_forces, pack_dens_exc
 
+   use garcha_mod, only: force_output_pending
+   use fileio, only: write_forces
    use gpu_timers_interface
    use gpu_interface
    implicit none
@@ -72,6 +74,13 @@ subroutine dft_get_mm_forces(dxyzcl, dxyzqm)
 
    call g2g_timer_sum_stop('QM/MM gradients')
    call g2g_timer_sum_stop('Forces')
+
+   if (force_output_pending) then
+      open(unit=123, file='forces')
+      call write_forces(dxyzqm, natom, 0, 123)
+      call write_forces(dxyzcl, nsol, 0, 123)
+      force_output_pending = .false.
+   endif
 
    deallocate (ff,ffcl)
 end subroutine dft_get_mm_forces

@@ -13,6 +13,7 @@
 !%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%!
 subroutine liomain(E, dipxyz)
    use lio_interface, only: do_restart, do_population_analysis, do_fukui_calc, do_forces
+   use garcha_mod, only: sander_gradients, force_output_pending
    use scf_interface, only: scf
    use basis_data      , only: M, Nuc
    use cdft_data       , only: doing_cdft
@@ -132,13 +133,16 @@ subroutine liomain(E, dipxyz)
       Dens = Pmat_vec
    endif
 
+   ! Preserve the property cadence. Sander requests QM then MM gradients
+   ! after SCF_in returns, before converting them to Amber units.
+   force_output_pending = calc_prop .and. writeforces .and. sander_gradients
    if (calc_prop) then
       call cubegen_write(MO_coef_at(MTB+1:MTB+M,1:M))
       call do_population_analysis(Dens, rhoalpha, rhobeta)
       call do_fukui_calc()
       if (do_dipole()) call dipole(dipxyz, Dens, 2*NCO + nunp, &
                                    r, d, Iz, pc, .true., 1)
-      if (writeforces) call do_forces(123)
+      if (writeforces .and. .not. sander_gradients) call do_forces(123)
       if (write1Drho) call integrate_rho()
 
       if (print_coeffs) then

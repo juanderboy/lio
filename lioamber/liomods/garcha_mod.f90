@@ -11,6 +11,9 @@ module garcha_mod
    character(len=40) :: fcoord, frestart, frestartin
    logical :: MEMO, OPEN, VCINP, writexyz, writeforces, dbug
 
+   ! Sander requests the final gradients immediately after SCF_in.
+   logical :: sander_gradients = .false., force_output_pending = .false.
+
    ! Grid options.
    LIODBLE :: e_(50,3), wang(50), e_2(116,3), wang2(116), e3(194,3), &
                    wang3(194), Rm2(0:54)
