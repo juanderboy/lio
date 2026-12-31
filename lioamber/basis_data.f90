@@ -143,10 +143,10 @@ module basis_subs
       type(element_shells) :: elements(118)
       ! Selected elements in file order, separately for each space.
       integer :: file_order(118) = 0, nelements = 0
-      integer :: ncart = 0
+      integer :: ncart = 0, nsph = 0
       ! One-based center offsets, with a final sentinel. Input order within
       ! each center is independent of the legacy SCF permutation.
-      integer, allocatable :: first(:)
+      integer, allocatable :: first(:), first_sph(:)
    end type
 
    type molecular_shells
@@ -177,20 +177,138 @@ pure function cartesian_powers(l) result(powers)
    enddo
 end function
 
+! Normalize each contraction independently, including primitive factors
+! for x**l. Keep raw input unchanged and do not alter legacy SCF tables.
+pure subroutine normalized_contractions(shell, weights, status)
+   use ieee_arithmetic, only: ieee_is_finite
+   type(contracted_shell), intent(in) :: shell
+   LIODBLE, allocatable, intent(out) :: weights(:,:)
+   integer, intent(out) :: status
+   LIODBLE, allocatable :: primitive(:), overlap(:)
+   LIODBLE :: norm2
+   integer :: l, i, j, n
+
+   status = 1
+   l = shell%l
+   if (l < 0 .or. l > inspection_lmax) return
+   if (.not. allocated(shell%exponents) .or. .not. allocated(shell%coefficients)) return
+   associate (alpha => shell%exponents, c => shell%coefficients)
+      n = size(alpha)
+      if (n == 0 .or. size(c,1) /= n .or. size(c,2) == 0) return
+      if (any(alpha <= 0) .or. .not. all(ieee_is_finite(alpha))) return
+      if (.not. all(ieee_is_finite(c))) return
+      primitive = (2*alpha/acos(-1.d0))**0.75d0
+      do i = 1, l
+         primitive = primitive*sqrt(4*alpha/(2*i-1))
+      enddo
+      ! Do not allocate a square primitive metric for long contractions.
+      allocate(overlap(n), weights(n,size(c,2)))
+      do j = 1, size(c,2)
+         norm2 = 0
+         do i = 1, n
+            overlap = (2*sqrt(alpha)*sqrt(alpha(i))/(alpha+alpha(i)))**(l+1.5d0)
+            norm2 = norm2 + c(i,j)*dot_product(overlap,c(:,j))
+         enddo
+         if (.not. ieee_is_finite(norm2) .or. norm2 <= 0) then
+            deallocate(weights)
+            return
+         endif
+         weights(:,j) = primitive*(c(:,j)/sqrt(norm2))
+         if (.not. all(ieee_is_finite(weights(:,j)))) then
+            deallocate(weights)
+            return
+         endif
+      enddo
+   end associate
+   status = 0
+end subroutine
+
+! Columns map Cartesian monomials in cartesian_powers order to real solid
+! harmonics (s, px/py/pz, then m=-l,...,l). All monomials use the same
+! radial factor, chosen to normalize x**l, not each mixed monomial.
+! For row vectors of basis functions: phi_sph = phi_cart * transform.
+pure function cartesian_to_spherical(l) result(transform)
+   integer, intent(in) :: l
+   LIODBLE, allocatable :: transform(:,:)
+   integer, allocatable :: powers(:,:)
+   integer :: m, n, i, j, k, a, b
+   LIODBLE :: scale
+   ! Index by x and y powers. The degree determines the z power.
+   complex(8) :: diagonal(0:inspection_lmax,0:inspection_lmax)
+   complex(8) :: prev(0:inspection_lmax,0:inspection_lmax)
+   complex(8) :: poly(0:inspection_lmax,0:inspection_lmax)
+   complex(8) :: tmp(0:inspection_lmax,0:inspection_lmax)
+
+   powers = cartesian_powers(l)
+   if (size(powers,2) == 0) then
+      allocate(transform(0,0))
+      return
+   endif
+   allocate(transform(size(powers,2),2*l+1))
+   if (l <= 1) then
+      transform = 0
+      do i = 1, 2*l+1
+         transform(i,i) = 1
+      enddo
+      return
+   endif
+
+   diagonal = 0
+   diagonal(0,0) = 1
+   scale = 1
+   do m = 0, l
+      ! R(m,m) = (2m-1) (x+iy) R(m-1,m-1), without Condon-Shortley phase.
+      if (m > 0) then
+         tmp = 0
+         do i = 0, m-1
+            j = m-1-i
+            tmp(i+1,j) = tmp(i+1,j) + diagonal(i,j)
+            tmp(i,j+1) = tmp(i,j+1) + (0.d0,1.d0)*diagonal(i,j)
+         enddo
+         diagonal = (2*m-1)*tmp
+         if (m == 1) scale = sqrt(2.d0)
+         scale = scale / sqrt(dble((l+m)*(l-m+1)))
+      endif
+      prev = 0
+      poly = diagonal
+      do n = m+1, l
+         ! (n-m) R(n,m) = (2n-1) z R(n-1,m) - (n+m-1) r**2 R(n-2,m).
+         tmp = (2*n-1)*poly - (n+m-1)*prev
+         do i = 0, n-2
+            do j = 0, n-2-i
+               tmp(i+2,j) = tmp(i+2,j) - (n+m-1)*prev(i,j)
+               tmp(i,j+2) = tmp(i,j+2) - (n+m-1)*prev(i,j)
+            enddo
+         enddo
+         prev = poly
+         poly = tmp/(n-m)
+      enddo
+      do k = 1, size(powers,2)
+         a = powers(1,k)
+         b = powers(2,k)
+         transform(k,l+1+m) = scale*real(poly(a,b),8)
+         if (m > 0) transform(k,l+1-m) = scale*aimag(poly(a,b))
+      enddo
+   enddo
+end function
+
 subroutine assign_offsets(space, z)
    type(shell_space), intent(inout) :: space
    integer, intent(in) :: z(:)
    integer :: i, j, l
 
-   allocate(space%first(size(z)+1))
+   allocate(space%first(size(z)+1), space%first_sph(size(z)+1))
+   space%first_sph(1) = 1
    space%first(1) = 1
    do i = 1, size(z)
       associate (shells => space%elements(z(i))%shells)
          do j = 1, size(shells)
             l = shells(j)%l
+            space%nsph = space%nsph + (2*l+1) * size(shells(j)%coefficients,2)
             space%ncart = space%ncart + (l+1)*(l+2)/2 * size(shells(j)%coefficients,2)
          enddo
       end associate
+      space%first_sph(i+1) = space%nsph+1
       space%first(i+1) = space%ncart+1
    enddo
 end subroutine

@@ -11,7 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 FIT = "DZVP Coulomb Fitting"
-DRIVER = """
+MODULES = """
 module constants_mod
   real(8), parameter :: PI32 = acos(-1.d0)**1.5d0
 end module
@@ -24,6 +24,8 @@ contains
   end subroutine
 end module
 #include "basis_data.f90"
+"""
+DRIVER = MODULES + """
 program reader_test
   use basis_subs
   use basis_data
@@ -172,6 +174,23 @@ contains
     integer :: l, j, k, stat
     integer, allocatable :: powers(:,:)
 
+    block
+      type(contracted_shell) :: sh
+      real(8), allocatable :: t(:,:), w(:,:)
+      t = cartesian_to_spherical(2)
+      if (any(shape(t) /= [6,5])) error stop "d dimensions"
+      if (abs(t(2,1)-sqrt(3.d0)) > 1.d-14 .or. abs(t(6,3)-1.d0) > 1.d-14) error stop "d phases"
+      if (size(cartesian_to_spherical(5)) /= 0) error stop "unsupported l"
+      sh%l = 0
+      sh%exponents = [1.d0,2.d0]
+      sh%coefficients = reshape([1.d0,0.d0,0.d0,-2.d0],[2,2])
+      call normalized_contractions(sh,w,stat)
+      if (stat /= 0) error stop "general contraction"
+      if (abs(w(2,2)+(4.d0/acos(-1.d0))**0.75d0) > 1.d-14) error stop "sign"
+      sh%coefficients(:,1) = 0
+      call normalized_contractions(sh,w,stat)
+      if (stat == 0 .or. allocated(w)) error stop "null contraction"
+    end block
     do l=0,4
       powers = cartesian_powers(l)
       if (size(powers,2) /= (l+1)*(l+2)/2) error stop "component count"
