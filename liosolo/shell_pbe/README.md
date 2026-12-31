@@ -1,0 +1,52 @@
+# Spherical shell PBE reference
+
+This separate CPU executable tests small all-electron molecules with a supplied
+grid and initial spin densities. It uses the LIO shell reader, one-electron and
+density-fitting libraries, and the internal open-spin PBE derivatives for both
+singlets and open shells. The native solver builds its own Fock matrices,
+diagonalizes them and applies commutator DIIS. The standard LIOsolo and Sander
+drivers are unchanged. No ECP, forces, CUDA or dynamics are implemented here.
+
+## Build and validate
+
+From the repository root, with GNU Fortran, a C++14 compiler, OpenBLAS,
+NumPy and PySCF installed, run
+
+```sh
+make -j4 liblio cpu=1 cuda=0 precision=1
+make -C liosolo/shell_pbe
+OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python3 test/check_shell_pbe.py liosolo/shell_pbe/shell_pbe
+```
+
+The test prepares def2-SVP and def2-universal-J, a shared PySCF level-1 grid,
+and MINAO spin densities for water and sextet FeF3. The Fe guess is polarized
+before either SCF. Both DIIS histories include the first commutator.
+The test first checks AO values, derivatives, spin densities,
+their gradients, J, XC potential and XC energy at fixed density. Then the
+two programs iterate independently. The comparison uses the same finite grid
+to isolate implementation errors. It does not establish grid convergence.
+
+## Input and output
+
+Run in a fresh working directory with the argument `fixed` or `scf`.
+The executable reads these files and replaces `result.bin` on success.
+Check the exit status before reading any result.
+
+* `geometry` contains the atom count, point count and integer alpha and beta
+  occupations on the first line, then Z and three coordinates in bohr per atom.
+* `basis` uses the external LIO format with interleaved orbital and auxiliary
+  blocks. Order is atom, input shell, contraction and real spherical component
+  (p in x,y,z order, higher shells in increasing m).
+* `input.bin` is a native float64 stream in Fortran array order. It contains
+  points(3,ng), weights(ng) and density(n,n,2), alpha first.
+* `result.bin` starts with total, kinetic, electron-nuclear, Coulomb, XC and
+  nuclear repulsion energies in hartree, then the determinant spin-square
+  diagnostic (meaningful only for idempotent densities), density(n,n,2),
+  J(n,n) and Vxc(n,n,2). Fixed mode appends rho(4,ng,2) and AO(ng,n,4).
+  The four components are the value and three Cartesian derivatives.
+
+The Coulomb metric retains eigenvalues above 1e-10. The solver rejects orbital
+overlap eigenvalues below 1e-9. It requires energy changes below 1e-10 hartree
+and maximum density changes and orthonormal commutator elements below 1e-7
+within 100 iterations. The dense grid, metric and three-center tensor together
+are limited to 1 GiB. Additional memory is required for work arrays.
