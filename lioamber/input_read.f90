@@ -119,9 +119,11 @@ subroutine recenter_coords(pos_qm, pos_tot, n_qm, n_sol)
     integer     , intent(in)    :: n_qm, n_sol
     LIODBLE, intent(inout) :: pos_qm(n_qm,3), pos_tot(n_qm+n_sol,3)
 
-    LIODBLE :: geom_center(3) = 0.0D0
+    LIODBLE :: geom_center(3)
     integer      :: iatom
 
+    ! Declaration initialization would retain the previous frame (implicit SAVE).
+    geom_center = 0.0D0
     ! Gets geometric center of the QM system. This way we avoid
     ! recalculating everything if there are MM atoms.
     do iatom = 1, n_qm
