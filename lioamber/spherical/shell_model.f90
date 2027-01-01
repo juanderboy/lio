@@ -396,6 +396,10 @@ contains
       real(dp) :: r(3),rr
       real(dp), allocatable :: ddr(:),second(:)
       integer :: a,b,mult
+      ! Each shell owns disjoint AO columns, including optional Hessians.
+      !$omp parallel do default(none) shared(orb,points,ao,mask,hess) schedule(dynamic) &
+      !$omp& private(coef,tr,pol,rad,dr,g,powers,j,k,d,u,stat,first,ex,lower,r,rr,ddr,second,a,b,mult) &
+      !$omp& if(size(points,2,kind=8)*size(orb)>50000)
       do i=1,size(orb)
          associate (sh=>orb(i)%basis)
             call normalized_contractions(sh,coef,stat)
@@ -461,5 +465,6 @@ contains
             deallocate(pol)
          end associate
       enddo
+      !$omp end parallel do
    end subroutine
 end module

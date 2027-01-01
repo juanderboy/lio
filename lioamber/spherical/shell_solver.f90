@@ -24,15 +24,19 @@ contains
       real(dp), intent(in) :: ao(:,:,0:),weights(:),p(:,:,:)
       real(dp), intent(out) :: rho(:,:,:),exc,vxc(:,:,:)
       real(dp), allocatable :: work(:,:),deriv(:,:,:)
-      integer :: n,s,d,i
+      integer :: n,s,d,i,k
       n=size(weights)
       allocate(work(n,size(p,1)),deriv(4,n,2))
       do s=1,2
          work=matmul(ao(:,:,0),p(:,:,s))
-         rho(1,:,s)=sum(work*ao(:,:,0),dim=2)
-         do d=1,3
-            rho(d+1,:,s)=2*sum(work*ao(:,:,d),dim=2)
+         ! Traverse consecutive points, preserving the orbital summation order.
+         rho(:,:,s)=0._dp
+         do i=1,size(work,2)
+            do k=1,n
+               rho(:,k,s)=rho(:,k,s)+work(k,i)*ao(k,i,0:3)
+            enddo
          enddo
+         rho(2:4,:,s)=2*rho(2:4,:,s)
       enddo
       if (.not.all(ieee_is_finite(rho))) error stop "non-finite density"
       call shell_pbe_points(n,rho,weights,deriv,exc,local)
