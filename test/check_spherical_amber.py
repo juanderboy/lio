@@ -42,7 +42,7 @@ end program
 """
 
 
-def check(folder, unpaired):
+def check(folder, unpaired, method):
     (folder/"probe.f90").write_text(DRIVER)
     subprocess.run(["gfortran", "-I"+str(LIB/"obj"), "probe.f90", "-L"+str(LIB),
                     "-llio-g2g", "-o", "probe"], cwd=folder, check=True)
@@ -52,6 +52,7 @@ def check(folder, unpaired):
     (folder/"water.bas").write_text(basis+"endbasis\n")
     opts = "spherical=t,int_basis=f,basis_set='water.bas',igrid=3,igrid2=3,ndiis=15"
     spin = f"open=t,nunp={unpaired}," if unpaired else ""
+    spin += f"conver_method={method}," if method else ""
     opts = spin + opts
     inp = folder/"lio.in"
     inp.write_text(f"&lio {opts} /\n")
@@ -92,6 +93,7 @@ def check(folder, unpaired):
 
 
 if __name__ == "__main__":
-    for unpaired in (0, 2):
-        with tempfile.TemporaryDirectory() as tmp:
-            check(Path(tmp), unpaired)
+    for method in (None, 7):
+        for unpaired in (0, 2):
+            with tempfile.TemporaryDirectory() as tmp:
+                check(Path(tmp), unpaired, method)

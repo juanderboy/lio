@@ -38,6 +38,11 @@ it true also writes energy derivatives in Eh/bohr, QM first, then MM.
 The Amber dipole output is a zero placeholder. Do not use it as an observable.
 Short Sander tests cover interface behavior only.
 
+The spherical driver accepts the default DIIS (conver_method=2) and
+adaptive CDIIS (conver_method=7). The latter uses the existing LIO
+ad_cdiis_delta threshold (default 0.01, strictly between zero and one).
+Keep the convergence method fixed when comparing basis file formats.
+
 For LIOsolo add natom and charge to that input and run
 `"$LIOHOME/liosolo/liosolo" -i lio.in -c geom.xyz`. Alternatively use
 int_basis=t with compatible installed basis_set and fitting_set tables

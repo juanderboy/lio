@@ -15,7 +15,7 @@ module spherical_cpu
                               scf_accept_density,scf_next_iteration
    use packed_storage_interface, only: sprepack,spunpack_rho
    use initial_guess_subs, only: initial_guess_1e
-   use converger_data, only: nmax,told,etold,ndiis
+   use converger_data, only: nmax,told,etold,ndiis,conver_method,ad_cdiis_delta
    use garcha_mod, only: natom,nsol,iz,r,open,nunp,charge,iexch,igrid,igrid2,writeforces
    use basis_subs, only: inspect_basis,molecular_shells
    use basis_data, only: rmax,rmaxs,basis_set,int_basis,fitting_set
@@ -35,6 +35,7 @@ contains
       integer :: unit,stat,ndyn_steps,edyn_steps
       ! Strict subset until every option has a spherical implementation.
       namelist /lio/ natom,nsol,charge,open,nunp,iexch,igrid,igrid2,nmax,ndiis,told,etold,rmax,rmaxs, &
+                     conver_method,ad_cdiis_delta, &
                      spherical,basis_set,int_basis,fitting_set,writeforces,shell_screen,shell_frames, &
                      shell_restart,shell_save,writexyz,fcoord
       namelist /lionml/ ndyn_steps,edyn_steps
@@ -57,6 +58,8 @@ contains
       close(unit)
       if (stat>0.or.ndyn_steps/=0.or.edyn_steps/=0.or.nsol<0.or.(nsol>0.and.shell_frames>1)) &
          error stop "invalid spherical options: use zero dynamics steps and one frame for external charges"
+      if (conver_method/=2.and.conver_method/=7) error stop "spherical SCF supports DIIS (2) or AD-CDIIS (7)"
+      print '(a,i0)',"Spherical SCF conver_method=",conver_method
       if (.not.spherical.or.len_trim(basis_set)==0) error stop "missing spherical basis"
       if (int_basis.and.(shell_restart/="".or.shell_save/="")) &
          error stop "spherical checkpoints require a combined external basis file"
