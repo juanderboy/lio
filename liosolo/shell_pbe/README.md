@@ -152,6 +152,24 @@ spin occupations and byte-identical basis file. The reader checks the
 atomic numbers in sequence, so a permutation of identical atoms cannot be
 detected. Cartesian restart files are incompatible.
 
+For experimental local XC contractions, set `shell_local=t` in the spherical
+CPU input. The default is false. The driver keeps all native grid points
+and Becke weights and splits the longest spatial axis recursively into tiles
+of at most 1024 points. A whole shell can be omitted when a conservative
+bound for its values and first and second derivatives is below 1e-14
+everywhere in a tile. This per-shell bound does not guarantee a given SCF
+energy or gradient error. The SCF and gradient use the same active shells.
+Tiles are rebuilt when the geometry changes. Local contractions change the
+summation order and bypass the dense AO cache, so small systems may be slower.
+Do not combine this option with shell_screen. Coulomb cutoffs are unchanged.
+
+From the repository root, after activating the spherical build, run
+
+```sh
+python3 test/check_spherical_amber.py --local
+python3 test/check_shell_gradient.py --local
+```
+
 The default evaluates all AO values on the native grid. shell_screen=.true.
 enables experimental spatial selection. On mixed-basis FeOH the selected
 grid with the historical Coulomb cutoffs exceeded the 1e-5 Eh energy

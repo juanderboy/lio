@@ -2,7 +2,7 @@
 module shell_gradient
    use iso_c_binding, only: c_signed_char
    use ieee_arithmetic, only: ieee_is_finite
-   use shell_model, only: dp,shell,grid_values
+   use shell_model, only: dp,shell,grid_values,xc_tile,local_shells
    use shell_solver, only: xc
    use one_electron, only: one_electron_block
    use coulomb_fit, only: metric_block,three_center_block
@@ -10,8 +10,11 @@ module shell_gradient
    private
    public :: spherical_gradient
 contains
-   subroutine spherical_gradient(orb,aux,xyz,z,charges,p,h,j,vx,fit,cut,points,weights,owner,raw,grad)
+   subroutine spherical_gradient(orb,aux,tiles,xyz,z,charges,p,h,j,vx,fit,cut,points,weights,owner,raw,grad)
       type(shell), intent(in) :: orb(:),aux(:)
+      type(xc_tile), allocatable, intent(in) :: tiles(:)
+      type(shell), allocatable :: local(:)
+      real(dp), allocatable :: local_p(:,:,:)
       real(dp), intent(in) :: charges(:)
       integer, intent(in) :: z(:),owner(:)
       real(dp), intent(in) :: xyz(:,:),p(:,:,:),h(:,:),j(:,:),vx(:,:,:),fit(:),cut,points(:,:),weights(:),raw(:)
@@ -96,10 +99,24 @@ contains
             end associate
          enddo
       enddo
-      do i=1,size(weights),512
-         b=min(i+511,size(weights))
-         call xc_gradient(orb,xyz,z,p,points(:,i:b),weights(i:b),owner(i:b),raw(i:b),grad)
-      enddo
+      if (allocated(tiles)) then
+         do k=1,size(tiles)
+            associate(t=>tiles(k))
+               if (size(t%ao)==0) cycle
+               call local_shells(orb,t,local)
+               local_p=p(t%ao,t%ao,:)
+               do i=t%lo,t%hi,512
+                  b=min(i+511,t%hi)
+                  call xc_gradient(local,xyz,z,local_p,points(:,i:b),weights(i:b),owner(i:b),raw(i:b),grad)
+               enddo
+            end associate
+         enddo
+      else
+         do i=1,size(weights),512
+            b=min(i+511,size(weights))
+            call xc_gradient(orb,xyz,z,p,points(:,i:b),weights(i:b),owner(i:b),raw(i:b),grad)
+         enddo
+      endif
       if (.not.all(ieee_is_finite(grad))) error stop "nonfinite spherical gradient"
    end subroutine
 

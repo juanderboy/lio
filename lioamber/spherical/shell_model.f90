@@ -12,6 +12,10 @@ module shell_model
       real(dp) :: center(3)
       integer :: first,last,atom
    end type
+   type xc_tile
+      integer :: lo,hi
+      integer, allocatable :: which(:),ao(:)
+   end type
    type memo_cache
       integer, allocatable :: start(:,:,:),idx(:),idx_s(:)
       real(dp), allocatable :: cool(:,:)
@@ -19,6 +23,12 @@ module shell_model
       real(dp) :: limits(0:2)
    end type
    interface
+      subroutine shell_point_order(n,tile,points,idx) bind(c)
+         use iso_c_binding, only: c_int,c_double
+         integer(c_int), value :: n,tile
+         real(c_double), intent(in) :: points(3,*)
+         integer(c_int), intent(out) :: idx(*)
+      end subroutine
       subroutine shell_grid3(n,z,xyz,nr,rm,e50,w50,e194,w194,cap,points,w,count, &
                              ns,atom,ell,bounds,mask,owner,raw) bind(c)
          use iso_c_binding, only: c_int,c_double,c_signed_char
@@ -35,6 +45,79 @@ module shell_model
       end subroutine
    end interface
 contains
+   ! Retain entire shells. For r >= 1 the value, gradient and Hessian
+   ! are bounded by C*(l+2+2*amax)^2 * r^(l+2) * exp(-amin*r^2).
+   ! Use the distance to the tile box only on the decreasing branch.
+   subroutine partition_grid(orb,points,weights,owner,raw,tiles)
+      type(shell), intent(in) :: orb(:)
+      real(dp), intent(inout) :: points(:,:),weights(:),raw(:)
+      integer, intent(inout) :: owner(:)
+      type(xc_tile), allocatable, intent(out) :: tiles(:)
+      integer, parameter :: block_size=1024
+      integer, allocatable :: idx(:)
+      logical :: keep(size(orb))
+      real(dp) :: bounds(3,size(orb)),low(3),high(3),r2,degree,scale,mean
+      integer :: n,i,j,k,a,m,b
+      n=size(weights)
+      allocate(idx(n),tiles((n+block_size-1)/block_size))
+      call shell_point_order(n,block_size,points,idx)
+      points=points(:,idx)
+      weights=weights(idx)
+      owner=owner(idx)
+      raw=raw(idx)
+      call shell_bounds(orb,bounds)
+      mean=0
+      do b=1,size(tiles)
+         associate(t=>tiles(b))
+            t%lo=1+(b-1)*block_size
+            t%hi=min(n,b*block_size)
+            low=minval(points(:,t%lo:t%hi),dim=2)
+            high=maxval(points(:,t%lo:t%hi),dim=2)
+            m=0
+            do i=1,size(orb)
+               r2=sum(max(0._dp,low-orb(i)%center,orb(i)%center-high)**2)
+               degree=orb(i)%basis%l+2
+               keep(i)=.true.
+               if (r2>max(1._dp,degree/(2*bounds(1,i)))) then
+                  scale=log(bounds(3,i))+2*log(degree+2*bounds(2,i))
+                  keep(i)=scale+0.5_dp*degree*log(r2)-bounds(1,i)*r2>log(1.d-14)
+               endif
+               if (keep(i)) m=m+orb(i)%last-orb(i)%first+1
+            enddo
+            allocate(t%ao(m),t%which(count(keep)))
+            j=0
+            k=0
+            do i=1,size(orb)
+               if (.not.keep(i)) cycle
+               j=j+1
+               t%which(j)=i
+               do a=orb(i)%first,orb(i)%last
+                  k=k+1
+                  t%ao(k)=a
+               enddo
+            enddo
+            mean=mean+real(m,dp)*(t%hi-t%lo+1)
+         end associate
+      enddo
+      print '(a,i0,a,f10.2)',"Local XC tiles ",size(tiles)," mean active AO ",mean/n
+   end subroutine
+
+   subroutine local_shells(orb,t,local)
+      type(shell), intent(in) :: orb(:)
+      type(xc_tile), intent(in) :: t
+      type(shell), allocatable, intent(out) :: local(:)
+      integer :: i,k
+      local=orb(t%which)
+      k=0
+      do i=1,size(local)
+         associate(s=>local(i))
+            s%last=k+s%last-s%first+1
+            s%first=k+1
+            k=s%last
+         end associate
+      enddo
+   end subroutine
+
    subroutine native_grid(orb,z,xyz,screen,points,weights,mask,ng,owner,raw)
       use iso_c_binding, only: c_signed_char
       use garcha_mod, only: nr2,rm2,e_,wang,e3,wang3

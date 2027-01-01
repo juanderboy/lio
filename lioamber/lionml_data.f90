@@ -81,10 +81,10 @@ module lionml_data
    logical :: spherical=.false.
    namelist /lio/ spherical
 #ifdef SPHERICAL_CPU
-   logical :: shell_screen=.false.
+   logical :: shell_screen=.false.,shell_local=.false.
    integer :: shell_frames=1
    character(256) :: shell_restart="",shell_save=""
-   namelist /lio/ shell_screen,shell_frames,shell_restart,shell_save
+   namelist /lio/ shell_screen,shell_local,shell_frames,shell_restart,shell_save
 #endif
 !  Namelist definition
    namelist /lionml/ ndyn_steps, edyn_steps, nullify_forces, propagator,       &

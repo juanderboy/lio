@@ -5,6 +5,7 @@ module spherical_cpu
    use ieee_arithmetic, only: ieee_is_finite
    use shell_model, only: dp,shell,memo_cache,enumerate,native_grid,grid_values, &
                           integrals,plan_memo,build_packed,packed_j,diagonalize
+   use shell_model, only: xc_tile, partition_grid, local_shells
    use scf_extrapolation, only: scf_extrap_predict,scf_extrap_store,scf_extrap_reset
    use scf_extrapolation, only: ao_vec_to_lowdin_vec,lowdin_vec_to_ao_vec
    use shell_gradient, only: spherical_gradient
@@ -20,7 +21,7 @@ module spherical_cpu
    use basis_subs, only: inspect_basis,molecular_shells
    use basis_data, only: rmax,rmaxs,basis_set,int_basis,fitting_set
    use garcha_mod, only: ntatom,rqm,pc,writexyz,fcoord
-   use lionml_data, only: spherical,shell_screen,shell_frames,shell_restart,shell_save
+   use lionml_data, only: spherical,shell_screen,shell_local,shell_frames,shell_restart,shell_save
    implicit none
    private
    public :: spherical_energy, spherical_amber_init, spherical_step, spherical_finish, get_gradient
@@ -36,13 +37,14 @@ contains
       ! Strict subset until every option has a spherical implementation.
       namelist /lio/ natom,nsol,charge,open,nunp,iexch,igrid,igrid2,nmax,ndiis,told,etold,rmax,rmaxs, &
                      conver_method,ad_cdiis_delta, &
-                     spherical,basis_set,int_basis,fitting_set,writeforces,shell_screen,shell_frames, &
+                     spherical,basis_set,int_basis,fitting_set,writeforces,shell_screen,shell_local,shell_frames, &
                      shell_restart,shell_save,writexyz,fcoord
       namelist /lionml/ ndyn_steps,edyn_steps
       shell_restart=""
       shell_save=""
       shell_frames=1
       shell_screen=.false.
+      shell_local=.false.
       natom=expected
       nsol=0
       told=1.d-7
@@ -68,6 +70,7 @@ contains
             error stop "Amber supplies the atom list and frames; shell_save requires LIOsolo"
          if (shell_screen) error stop "Amber spherical gradients require the full grid"
       endif
+      if (shell_local.and.shell_screen) error stop "choose only one spherical grid selection mode"
       if (writeforces.and.shell_screen) error stop "spherical gradients require the full grid"
       if (iexch/=9.or.igrid/=3.or.igrid2/=3) error stop "spherical CPU requires PBE and grid 3/3"
       if (shell_frames<1.or.natom<1.or.nunp<0.or.(.not.open.and.nunp/=0)) error stop "invalid spherical spin or atom count"
@@ -159,6 +162,7 @@ contains
       real(dp), intent(out) :: energy
       logical, intent(in) :: predict,last
       type(shell), allocatable :: orb(:),aux(:)
+      type(xc_tile), allocatable :: tiles(:)
       type(memo_cache) :: cache
       integer :: i,j,ng,output
       integer, allocatable :: owner(:)
@@ -190,10 +194,11 @@ contains
       call plan_memo(orb,m,.true.,cache,bytes)
       if (bytes>4_8*1024**3) error stop "spherical MEMO tables exceed 4 GiB"
       call native_grid(orb,iz,xyz,shell_screen,points,weights,mask,ng,owner,raw)
+      if (shell_local) call partition_grid(orb,points(:,:ng),weights(:ng),owner(:ng),raw(:ng),tiles)
       allocate(s(n,n),t(n,n),v(n,n),metric(m,m),empty(0,0,0))
       call integrals(orb,aux,xyz,iz,s,t,v,empty,metric,charges)
       call build_packed(orb,aux,cache)
-      call iterate(orb,aux,xyz,charges,owner(:ng),raw(:ng),grad,cache,metric,s,t+v,enuc,occ, &
+      call iterate(orb,aux,tiles,xyz,charges,owner(:ng),raw(:ng),grad,cache,metric,s,t+v,enuc,occ, &
                    points(:,:ng),weights(:ng),mask(:,:ng),predict, &
                    basis_set,shell_restart,save_path,energy)
       shell_restart=""
@@ -238,9 +243,43 @@ contains
       call recenter_coords(rqm,r,natom,0)
    end subroutine
 
-   subroutine iterate(orb,aux,xyz,charges,owner,raw,grad,cache,metric,s,h,enuc,occ,points,weights,mask, &
+   subroutine local_xc(orb,tiles,points,weights,p,exc,vx)
+      type(shell), intent(in) :: orb(:)
+      type(xc_tile), intent(in) :: tiles(:)
+      real(dp), intent(in) :: points(:,:),weights(:),p(:,:,:)
+      real(dp), intent(out) :: exc,vx(:,:,:)
+      real(dp), allocatable :: ao(:,:,:),rho(:,:,:),dv(:,:,:),density(:,:,:)
+      integer(c_signed_char) :: empty(0,0)
+      type(shell), allocatable :: local(:)
+      real(dp) :: part
+      integer :: b,i,j,m,n
+      exc=0
+      vx=0
+      do b=1,size(tiles)
+         associate(t=>tiles(b))
+            m=size(t%ao)
+            if (m==0) cycle
+            n=t%hi-t%lo+1
+            call local_shells(orb,t,local)
+            allocate(ao(n,m,0:3),rho(4,n,2),dv(m,m,2),density(m,m,2))
+            density=p(t%ao,t%ao,:)
+            call grid_values(local,points(:,t%lo:t%hi),ao,empty)
+            call xc(ao,weights(t%lo:t%hi),density,rho,part,dv)
+            exc=exc+part
+            do j=1,m
+               do i=1,m
+                  vx(t%ao(i),t%ao(j),:)=vx(t%ao(i),t%ao(j),:)+dv(i,j,:)
+               enddo
+            enddo
+            deallocate(ao,rho,dv,density)
+         end associate
+      enddo
+   end subroutine
+
+   subroutine iterate(orb,aux,tiles,xyz,charges,owner,raw,grad,cache,metric,s,h,enuc,occ,points,weights,mask, &
                       predict,basis,restart,save_path,energy)
       real(dp), intent(out) :: energy
+      type(xc_tile), allocatable, intent(in) :: tiles(:)
       type(shell), intent(in) :: aux(:)
       real(dp), intent(in) :: xyz(:,:),raw(:),charges(:)
       integer, intent(in) :: owner(:)
@@ -316,8 +355,10 @@ contains
       nb=min(4096,size(weights))
       ! Reuse small grids. On larger systems keep only one AO tile.
       keep_grid=32_8*n*size(weights)<=256_8*1024**2
-      allocate(ao(merge(size(weights),nb,keep_grid),n,0:3),rho(4,nb,2))
-      if (keep_grid) call grid_values(orb,points,ao,mask)
+      if (.not.allocated(tiles)) then
+         allocate(ao(merge(size(weights),nb,keep_grid),n,0:3),rho(4,nb,2))
+         if (keep_grid) call grid_values(orb,points,ao,mask)
+      endif
       switched=.false.
       iter=0
       converged=.false.
@@ -330,17 +371,21 @@ contains
          endif
          total=sum(p,dim=3)
          call packed_j(cache,total,metric,j,ej,fit)
-         exc=0
-         vx=0
-         do lo=1,size(weights),nb
-            hi=min(lo+nb-1,size(weights))
-            first=merge(lo,1,keep_grid)
-            last=first+hi-lo
-            if (.not.keep_grid) call grid_values(orb,points(:,lo:hi),ao(:last,:,:),mask(:,lo:hi))
-            call xc(ao(first:last,:,:),weights(lo:hi),p,rho(:,:hi-lo+1,:),part,dv)
-            exc=exc+part
-            vx=vx+dv
-         enddo
+         if (allocated(tiles)) then
+            call local_xc(orb,tiles,points,weights,p,exc,vx)
+         else
+            exc=0
+            vx=0
+            do lo=1,size(weights),nb
+               hi=min(lo+nb-1,size(weights))
+               first=merge(lo,1,keep_grid)
+               last=first+hi-lo
+               if (.not.keep_grid) call grid_values(orb,points(:,lo:hi),ao(:last,:,:),mask(:,lo:hi))
+               call xc(ao(first:last,:,:),weights(lo:hi),p,rho(:,:hi-lo+1,:),part,dv)
+               exc=exc+part
+               vx=vx+dv
+            enddo
+         endif
          energy=enuc+sum(total*h)+ej+exc
          if (.not.ieee_is_finite(energy)) error stop "nonfinite spherical energy"
          do k=1,spins
@@ -373,7 +418,7 @@ contains
       if (.not.converged) error stop "spherical SCF did not converge"
       if (writeforces.or.amber) then
          if (any(maxval(abs(metric),dim=1)==0)) error stop "spherical gradient requires full metric rank"
-         call spherical_gradient(orb,aux,xyz,iz,charges,p,h,j,vx,fit,cache%limits(2),points,weights,owner,raw,grad)
+         call spherical_gradient(orb,aux,tiles,xyz,iz,charges,p,h,j,vx,fit,cache%limits(2),points,weights,owner,raw,grad)
       endif
       electrons=sum(dens(1)%data_AO*s)/factor
       s2=0

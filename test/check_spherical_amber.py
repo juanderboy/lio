@@ -1,4 +1,5 @@
 """Exercise LIO's public Amber calls without requiring an Amber installation."""
+import argparse
 import os
 from pathlib import Path
 import subprocess
@@ -42,7 +43,7 @@ end program
 """
 
 
-def check(folder, unpaired, method):
+def check(folder, unpaired, method, local):
     (folder/"probe.f90").write_text(DRIVER)
     subprocess.run(["gfortran", "-I"+str(LIB/"obj"), "probe.f90", "-L"+str(LIB),
                     "-llio-g2g", "-o", "probe"], cwd=folder, check=True)
@@ -54,6 +55,8 @@ def check(folder, unpaired, method):
     spin = f"open=t,nunp={unpaired}," if unpaired else ""
     spin += f"conver_method={method}," if method else ""
     opts = spin + opts
+    if local:
+        opts += ",shell_local=t"
     inp = folder/"lio.in"
     inp.write_text(f"&lio {opts} /\n")
     sites = [[2.4,.3,.2,.45],[.1,-2.1,.4,-.32]]
@@ -93,7 +96,10 @@ def check(folder, unpaired, method):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--local", action="store_true", help="Compare local XC with dense named tables")
+    args = parser.parse_args()
     for method in (None, 7):
         for unpaired in (0, 2):
             with tempfile.TemporaryDirectory() as tmp:
-                check(Path(tmp), unpaired, method)
+                check(Path(tmp), unpaired, method, args.local)

@@ -12,7 +12,7 @@ BOHR = 0.529177210903
 SOLO = Path(os.environ["LIOHOME"]) / "liosolo/liosolo"
 
 
-def check(name, atoms, spin, components, mixed=False, sites=()):
+def check(name, atoms, spin, components, mixed=False, sites=(), local=False):
     z = [atom[0] for atom in atoms]
     xyz = np.array([atom[1:] for atom in [*atoms,*sites]], dtype=float)
     labels = z + [site[0] for site in sites]
@@ -25,6 +25,8 @@ def check(name, atoms, spin, components, mixed=False, sites=()):
 
         def run(coords, gradient=False):
             options = "rmaxs=5,rmax=16" if mixed else "rmaxs=24,rmax=24"
+            if local:
+                options += ",shell_local=t"
             (folder/"lio.in").write_text(
                 f"&lio natom={len(z)}, nsol={len(sites)}, open={'.true.' if spin else '.false.'}, nunp={spin}, "
                 f"igrid=3,igrid2=3,{options},writeforces={'.true.' if gradient else '.false.'} /\n")
@@ -52,16 +54,19 @@ def check(name, atoms, spin, components, mixed=False, sites=()):
 
 
 if __name__ == "__main__":
+    from functools import partial
     parser = argparse.ArgumentParser()
     parser.add_argument("--feoh", action="store_true")
+    parser.add_argument("--local", action="store_true", help="Test spatial XC tiles on the full grid")
     args = parser.parse_args()
+    run_check = partial(check, local=args.local)
     water = [(8,0,0,0), (1,.05,-.757,.587), (1,0,.757,.587)]
     if args.feoh:
-        check("FeOH", [(26,0,0,0),(8,1.8,0,0),(1,2.3,.83,0)], 5, [(0,0),(1,1),(2,0)])
+        run_check("FeOH", [(26,0,0,0),(8,1.8,0,0),(1,2.3,.83,0)], 5, [(0,0),(1,1),(2,0)])
     else:
-        check("water", water, 0, list(np.ndindex(3,3)))
-        check("embedding", water, 0, [(0,2),(1,0),(3,0),(4,1)],
+        run_check("water", water, 0, list(np.ndindex(3,3)))
+        run_check("embedding", water, 0, [(0,2),(1,0),(3,0),(4,1)],
               sites=[(.45,2.4,.3,.2),(-.32,.1,-2.1,.4)])
-        check("triplet", [(8,0,0,0),(8,0,0,1.21)], 2, [(1,2)])
-        check("tzvp", water, 0, [(0,2),(1,1)])
-        check("water", water, 0, [(0,2),(1,1)], mixed=True)
+        run_check("triplet", [(8,0,0,0),(8,0,0,1.21)], 2, [(1,2)])
+        run_check("tzvp", water, 0, [(0,2),(1,1)])
+        run_check("water", water, 0, [(0,2),(1,1)], mixed=True)

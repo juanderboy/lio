@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "shell_screen.h"
 #include <cmath>
 #include <vector>
@@ -74,4 +75,36 @@ extern "C" void shell_grid3(int n, const int* z, const double* xyz,
     }
   }
   *count = k;
+}
+
+// Keep the full quadrature. Only permute point indices, splitting on the
+// longest axis at tile boundaries. Break ties by the original point index.
+namespace {
+void split_points(const double* xyz, int* ids, int n, int tile) {
+  if (n <= tile) return;
+  double low[3], high[3];
+  for (int d = 0; d < 3; ++d) {
+    low[d] = high[d] = xyz[3 * (ids[0] - 1) + d];
+    for (int i = 1; i < n; ++i) {
+      double x = xyz[3 * (ids[i] - 1) + d];
+      low[d] = std::min(low[d], x);
+      high[d] = std::max(high[d], x);
+    }
+  }
+  int axis = 0;
+  for (int d = 1; d < 3; ++d)
+    if (high[d] - low[d] > high[axis] - low[axis]) axis = d;
+  int mid = ((n + tile - 1) / tile / 2) * tile;
+  std::nth_element(ids, ids + mid, ids + n, [=](int a, int b) {
+    double x = xyz[3 * (a - 1) + axis], y = xyz[3 * (b - 1) + axis];
+    return x == y ? a < b : x < y;
+  });
+  split_points(xyz, ids, mid, tile);
+  split_points(xyz, ids + mid, n - mid, tile);
+}
+}
+
+extern "C" void shell_point_order(int n, int tile, const double* xyz, int* ids) {
+  for (int i = 0; i < n; ++i) ids[i] = i + 1;
+  split_points(xyz, ids, n, tile);
 }
