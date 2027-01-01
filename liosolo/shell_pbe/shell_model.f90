@@ -18,7 +18,54 @@ module shell_model
       real, allocatable :: cools(:,:)
       real(dp) :: limits(0:2)
    end type
+   interface
+      subroutine shell_grid3(n,z,xyz,nr,rm,e50,w50,e194,w194,cap,points,w,count, &
+                             ns,atom,ell,bounds,mask) bind(c)
+         use iso_c_binding, only: c_int,c_double,c_signed_char
+         integer(c_int), value :: n,cap,ns
+         integer(c_int), intent(in) :: atom(*),ell(*)
+         real(c_double), intent(in) :: bounds(3,*)
+         integer(c_signed_char), intent(out) :: mask(*)
+         integer(c_int), intent(in) :: z(*),nr(0:*)
+         real(c_double), intent(in) :: xyz(3,*),rm(0:*),e50(50,3),w50(50),e194(194,3),w194(194)
+         real(c_double), intent(out) :: points(3,*),w(*)
+         integer(c_int), intent(out) :: count
+      end subroutine
+   end interface
 contains
+   subroutine native_grid(orb,z,xyz,screen,points,weights,mask,ng)
+      use iso_c_binding, only: c_signed_char
+      use garcha_mod, only: nr2,rm2,e_,wang,e3,wang3
+      use lio_interface, only: gridlio
+      type(shell), intent(in) :: orb(:)
+      integer, intent(in) :: z(:)
+      real(dp), intent(in) :: xyz(:,:)
+      logical, intent(in) :: screen
+      real(dp), allocatable, intent(out) :: points(:,:),weights(:)
+      integer(c_signed_char), allocatable, intent(out) :: mask(:,:)
+      integer, intent(out) :: ng
+      real(dp), allocatable :: bounds(:,:)
+      integer :: cap,ns,nat
+      nat=size(z)
+      ns=0
+      if (screen) then
+         ns=size(orb)
+      endif
+      allocate(bounds(3,size(orb)))
+      bounds=0
+      if (ns>0) call shell_bounds(orb,bounds)
+      if (any(z<1) .or. any(z>ubound(nr2,1))) error stop "unsupported grid element"
+      call gridlio()
+      cap=sum(2*nr2(z)*merge(590,194,z==26))
+      if (cap<=0 .or. cap>10000000) error stop "invalid grid capacity"
+      if (real(ns,dp)*cap>1024.d0**3) error stop "screening mask too large"
+      allocate(points(3,cap),weights(cap),mask(ns,cap))
+      call shell_grid3(nat,z,xyz,nr2,rm2,e_,wang,e3,wang3,cap,points,weights,ng, &
+                       ns,orb%atom,orb%basis%l,bounds,mask)
+      if (ng<=0) error stop "grid generation failed"
+      print *, "LIO level 3 points",ng
+   end subroutine
+
    subroutine enumerate(space,z,xyz,list)
       type(shell_space), intent(in) :: space
       integer, intent(in) :: z(:)
@@ -185,7 +232,8 @@ contains
       !$omp end parallel do
    end subroutine
 
-   subroutine packed_j(cache,density,metric,jmat)
+   subroutine packed_j(cache,density,metric,jmat,energy)
+      real(dp), optional, intent(out) :: energy
       type(memo_cache), intent(in) :: cache
       real(dp), intent(in) :: density(:,:),metric(:,:)
       real(dp), intent(out) :: jmat(:,:)
@@ -206,6 +254,7 @@ contains
       ! Total density gives the same J for both spins. Zero H isolates J.
       call memo_fit(np,m,size(cache%idx),size(cache%idx_s),cache%cool,cache%cools, &
                     cache%idx,cache%idx_s,af,rho,unused,fock,h,.false.,.true.,ea,eb,projector=metric)
+      if (present(energy)) energy=ea-0.5_dp*eb
       k=1
       do nu=1,n
          jmat(nu:n,nu)=fock(k:k+n-nu)

@@ -53,8 +53,23 @@ endif
 .PHONY: all clean
 all: liosolo liomd.x
 
-liosolo: liosolo.f90 ../lioamber/liblio-g2g.so
-	$(FC) $< -o $@ $(FLAGS) $(LIBS)
+ifeq ($(spherical),1)
+ifneq ($(cpu):$(cuda):$(precision),1:0:1)
+$(error Spherical LIOsolo requires cpu=1 cuda=0 precision=1)
+endif
+SHELL_SRC = shell_pbe/shell_model.f90 shell_pbe/scf.f90 spherical_cpu.f90
+SHELL_OBJ = shell_pbe/pbe.o shell_pbe/grid.o
+FLAGS += -DSPHERICAL_CPU -fexternal-blas
+LIBS += -lopenblas -lstdc++
+.PHONY: spherical_objects
+spherical_objects:
+	$(MAKE) -C shell_pbe pbe.o grid.o
+liosolo: spherical_objects
+endif
+
+.PHONY: liosolo
+liosolo: liosolo.f90 ../lioamber/liblio-g2g.so $(SHELL_SRC)
+	$(FC) $(SHELL_SRC) liosolo.f90 $(SHELL_OBJ) -o $@ $(FLAGS) $(LIBS)
 
 liomd.x: liomd.f90 ../lioamber/liblio-g2g.so
 	$(FC) $< -o $@ $(FLAGS) $(LIBS)

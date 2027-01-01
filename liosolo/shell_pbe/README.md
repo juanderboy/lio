@@ -4,8 +4,59 @@ This separate CPU executable tests small all-electron molecules with a native or
 grid and supplied initial spin densities. It uses the LIO shell reader, one-electron and
 density-fitting libraries, and the internal open-spin PBE derivatives for both
 singlets and open shells. The native solver builds its own Fock matrices,
-diagonalizes them and applies commutator DIIS. The standard LIOsolo and Sander
-drivers are unchanged. No ECP, forces, CUDA or dynamics are implemented here.
+diagonalizes them and applies commutator DIIS. The optional LIOsolo integration below uses the production
+converger instead. Sander, ECPs, forces, CUDA and dynamics are outside this
+single-point implementation.
+
+## Opt-in spherical LIOsolo single points
+
+Start from a clean CPU double build. From the repository root run
+
+```sh
+make -j4 liosolo cpu=1 cuda=0 precision=1 spherical=1
+make -C liosolo/shell_pbe
+export LIOHOME=$PWD OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
+python3 test/check_spherical_liosolo.py liosolo/liosolo liosolo/shell_pbe/shell_pbe
+```
+
+For a calculation, use short local input and coordinate names (20 characters
+or fewer). Supply the LIO external basis file with orbital and auxiliary
+blocks for each element. Mixed bases use the same format with different
+orbital blocks per element, e.g. def2-TZVP for Fe and def2-SVP elsewhere.
+The tests demonstrate generation from PySCF. No density file is needed.
+
+```sh
+"$LIOHOME/liosolo/liosolo" -spherical -i lio.in -c geom.xyz -b basis
+```
+
+For neutral sextet FeOH, an example lio.in is
+
+```text
+&lio
+ natom=3, charge=0, open=.true., nunp=5,
+ nmax=100, ndiis=15, told=1.d-7, etold=1.d-7,
+ rmaxs=5, rmax=16
+/
+```
+
+Use atomic numbers and Cartesian coordinates in angstrom. Only PBE
+(iexch=9), grid 3/3, all-electron isolated molecules and zero dynamics
+steps are supported. Keep nsol=0 and writeforces=.false. The optional
+&lionml group accepts ndyn_steps=0 and edyn_steps=0. Omit -spherical
+to run the standard driver. The spherical route uses its own restricted
+namelist and SCF loop. It shares the one-electron guess, MEMO contractions,
+DIIS, operator diagonalization, density construction and convergence check
+with LIO. It does not read Cartesian restarts or run density prediction.
+
+The default evaluates all AO values on the native grid. shell_screen=.true.
+enables experimental spatial selection. On mixed-basis FeOH the selected
+grid with the historical Coulomb cutoffs exceeded the 1e-5 Eh energy
+tolerance against PySCF. Test this option separately. Small grids cache up
+to 256 MiB of AO values. Larger grids recompute tiles of up to 4096 points.
+The 4 GiB MEMO limit only applies to the two integral tables. The spherical
+LIOsolo energy uses the variational MEMO expression Ea - Eb/2. The isolated
+validation executable reports the density contraction with J, which can
+differ by rounding in mixed precision.
 
 ## Build and validate
 

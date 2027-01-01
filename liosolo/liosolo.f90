@@ -10,7 +10,11 @@ program liosolo
     use lio_interface, only : lio_defaults, read_options, read_coords, &
                               init_lio_common, liomain, lio_finalize
 
+#ifdef SPHERICAL_CPU
+    use spherical_cpu, only: spherical_energy
+#endif
     implicit none
+    logical :: spherical,external_basis,named_basis,bad_path
     character(len=20) :: argument, inpfile, inpcoords
     integer           :: ierr, i, narg
     real*8            :: dipxyz(3), escf
@@ -19,21 +23,36 @@ program liosolo
     call lio_defaults()
 
     ! Reads command line arguments for LIO.
+    external_basis=.false.
+    named_basis=.false.
+    bad_path=.false.
+    spherical=.false.
+    inpfile=""
+    inpcoords=""
     narg=command_argument_count()
     do i=1, narg
         call get_command_argument(i,argument)
         select case(adjustl(argument))
+            case("-spherical")
+                spherical=.true.
             case("-i")
-                call get_command_argument(i+1,inpfile)
+                call get_command_argument(i+1,inpfile,status=ierr)
+                if (ierr/=0) bad_path=.true.
             case("-b")
-                call get_command_argument(i+1,basis_set)
+                call get_command_argument(i+1,basis_set,status=ierr)
+                if (ierr/=0) bad_path=.true.
+                external_basis=.true.
                 int_basis = .false.
             case("-bs")
-                call get_command_argument(i+1,basis_set)
+                named_basis=.true.
+                call get_command_argument(i+1,basis_set,status=ierr)
+                if (ierr/=0) bad_path=.true.
             case("-fs")
+                named_basis=.true.
                 call get_command_argument(i+1,fitting_set)
             case("-c")
-                call get_command_argument(i+1,inpcoords)
+                call get_command_argument(i+1,inpcoords,status=ierr)
+                if (ierr/=0) bad_path=.true.
             case("-v")
                 verbose = 4
             case default
@@ -46,6 +65,16 @@ program liosolo
     ! Reads options and coordinates files. Previously sets writexyz to false in
     ! order to avoid the qm.xyz file when not running MD.
     writexyz = .false.
+    if (spherical) then
+#ifdef SPHERICAL_CPU
+        if (bad_path.or.len_trim(inpfile)==0.or.len_trim(inpcoords)==0) error stop "missing or truncated spherical path"
+        if (.not.external_basis.or.named_basis) error stop "Use -b with an external spherical basis"
+        call spherical_energy(inpfile,inpcoords,basis_set)
+        stop
+#else
+        error stop "Rebuild LIOsolo with cpu=1 cuda=0 precision=1 spherical=1"
+#endif
+    endif
     ierr = 0
     call read_options(inpfile, ierr)
     select case (ierr)

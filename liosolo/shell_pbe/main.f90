@@ -2,29 +2,13 @@
 program shell_pbe
    use basis_data, only: rmax,rmaxs
    use basis_subs, only: molecular_shells, inspect_basis
-   use shell_model, only: dp, shell, enumerate, integrals, grid_values, shell_bounds, direct_j, factor_metric, &
-      build_packed, packed_j, memo_cache, plan_memo
+   use shell_model, only: dp, shell, enumerate, integrals, grid_values, direct_j, factor_metric, &
+      native_grid, build_packed, packed_j, memo_cache, plan_memo
    use omp_lib, only: omp_get_wtime
    use iso_c_binding, only: c_signed_char
    use shell_solver, only: solve
    use ieee_arithmetic, only: ieee_is_finite
-   use garcha_mod, only: nr2,rm2,e_,wang,e3,wang3
-   use lio_interface, only: gridlio
    implicit none
-   interface
-      subroutine shell_grid3(n,z,xyz,nr,rm,e50,w50,e194,w194,cap,points,w,count, &
-                             ns,atom,ell,bounds,mask) bind(c)
-         use iso_c_binding, only: c_int,c_double,c_signed_char
-         integer(c_int), value :: n,cap,ns
-         integer(c_int), intent(in) :: atom(*),ell(*)
-         real(c_double), intent(in) :: bounds(3,*)
-         integer(c_signed_char), intent(out) :: mask(*)
-         integer(c_int), intent(in) :: z(*),nr(0:*)
-         real(c_double), intent(in) :: xyz(3,*),rm(0:*),e50(50,3),w50(50),e194(194,3),w194(194)
-         real(c_double), intent(out) :: points(3,*),w(*)
-         integer(c_int), intent(out) :: count
-      end subroutine
-   end interface
    type(molecular_shells) :: model
    type(shell), allocatable :: orb(:),aux(:)
    real(dp), allocatable :: xyz(:,:),points(:,:),weights(:),ao(:,:,:),p(:,:,:),s(:,:),t(:,:),v(:,:),metric(:,:)
@@ -38,10 +22,9 @@ program shell_pbe
    type(memo_cache) :: cache
    real(dp) :: start
    integer(8) :: cache_bytes
-   integer :: cap,ns,stored
+   integer :: stored
    character(32) :: option
    integer(c_signed_char), allocatable :: mask(:,:)
-   real(dp), allocatable :: bounds(:,:)
 
    call get_command_argument(1,mode)
    if (mode/="fixed" .and. mode/="scf" .and. mode/="fit") error stop "expected fixed, scf or fit"
@@ -135,27 +118,11 @@ program shell_pbe
       close(file)
       stop
    endif
-   ns=0
-   if (screen) then
-      if (.not.native) error stop "screen requires native grid"
-      ns=size(orb)
-   endif
-   allocate(bounds(3,size(orb)))
-   bounds=0
-   if (ns>0) call shell_bounds(orb,bounds)
-   allocate(mask(0,0))
    if (native) then
-      if (any(z<1) .or. any(z>ubound(nr2,1))) error stop "unsupported grid element"
-      call gridlio()
-      cap=sum(2*nr2(z)*merge(590,194,z==26))
-      if (cap<=0 .or. cap>10000000) error stop "invalid grid capacity"
-      if (real(ns,dp)*cap>1024.d0**3) error stop "screening mask too large"
-      deallocate(mask)
-      allocate(points(3,cap),weights(cap),mask(ns,cap))
-      call shell_grid3(nat,z,xyz,nr2,rm2,e_,wang,e3,wang3,cap,points,weights,ng, &
-                       ns,orb%atom,orb%basis%l,bounds,mask)
-      if (ng<=0) error stop "grid generation failed"
-      print *, "LIO level 3 points",ng
+      call native_grid(orb,z,xyz,screen,points,weights,mask,ng)
+   else
+      if (screen) error stop "screen requires native grid"
+      allocate(mask(0,0))
    endif
    stored=merge(0,m,direct.or.packed)
    print *, "Stored three-center bytes",8_8*n*n*stored+cache_bytes
@@ -173,7 +140,7 @@ program shell_pbe
       open(newunit=file,file="grid.bin",access="stream",form="unformatted",status="replace")
       write(file) points(:,:ng),weights(:ng)
       close(file)
-      if (ns>0) then
+      if (screen) then
          open(newunit=file,file="mask.bin",access="stream",form="unformatted",status="replace")
          write(file) mask(:,:ng)
          close(file)

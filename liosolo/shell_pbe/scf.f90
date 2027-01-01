@@ -3,7 +3,7 @@ module shell_solver
    use ieee_arithmetic, only: ieee_is_finite
    implicit none
    private
-   public :: solve
+   public :: solve, xc
    integer, parameter :: history=8
    interface
       subroutine shell_pbe_points(n,rho,weights,deriv,energy) bind(c)
