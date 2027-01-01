@@ -19,7 +19,10 @@ module shell_solver
       end subroutine
    end interface
 contains
-   subroutine xc(ao,weights,p,rho,exc,vxc,partials,local,projected)
+   subroutine xc(ao,weights,p,rho,exc,vxc,partials,local,projected,timing)
+      use omp_lib, only: omp_get_wtime
+      real(dp), optional, intent(inout) :: timing(3)
+      real(dp) :: tick,stamp
       real(dp), optional, intent(out) :: partials(:,:,:),local(:)
       real(dp), intent(in) :: ao(:,:,0:),weights(:),p(:,:,:)
       real(dp), intent(out) :: rho(:,:,:),exc
@@ -27,6 +30,7 @@ contains
       real(dp), allocatable :: work(:,:),deriv(:,:,:)
       integer :: n,s,d,i,k
       n=size(weights)
+      if (present(timing)) tick=omp_get_wtime()
       allocate(work(n,size(p,1)),deriv(4,n,2))
       do s=1,2
          work=matmul(ao(:,:,0),p(:,:,s))
@@ -41,7 +45,17 @@ contains
          rho(2:4,:,s)=2*rho(2:4,:,s)
       enddo
       if (.not.all(ieee_is_finite(rho))) error stop "non-finite density"
+      if (present(timing)) then
+         stamp=omp_get_wtime()
+         timing(1)=timing(1)+(stamp-tick)
+         tick=stamp
+      endif
       call shell_pbe_points(n,rho,weights,deriv,exc,local)
+      if (present(timing)) then
+         stamp=omp_get_wtime()
+         timing(2)=timing(2)+(stamp-tick)
+         tick=stamp
+      endif
       if (present(partials)) partials=deriv
       if (.not.present(vxc)) return
       do s=1,2
@@ -54,6 +68,11 @@ contains
          vxc(:,:,s)=matmul(transpose(ao(:,:,0)),work)
          vxc(:,:,s)=vxc(:,:,s)+transpose(vxc(:,:,s))
       enddo
+      if (present(timing)) then
+         stamp=omp_get_wtime()
+         timing(3)=timing(3)+(stamp-tick)
+         tick=stamp
+      endif
    end subroutine
 
    subroutine extrapolate(f,residual,fh,eh,iter)

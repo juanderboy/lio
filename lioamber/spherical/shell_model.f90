@@ -646,6 +646,7 @@ contains
 
    ! Monomial derivatives are evaluated without division, including on axes.
    subroutine grid_values(orb,points,ao,mask,hess)
+      use omp_lib, only: omp_in_parallel
       use iso_c_binding, only: c_signed_char
       real(dp), optional, intent(out) :: hess(:,:,:,:)
       integer(c_signed_char), intent(in) :: mask(:,:)
@@ -661,7 +662,7 @@ contains
       ! Each shell owns disjoint AO columns, including optional Hessians.
       !$omp parallel do default(none) shared(orb,points,ao,mask,hess) schedule(dynamic) &
       !$omp& private(coef,tr,pol,rad,dr,g,powers,j,k,d,u,stat,first,ex,lower,r,rr,ddr,second,a,b,mult) &
-      !$omp& if(size(points,2,kind=8)*size(orb)>50000)
+      !$omp& if(.not.omp_in_parallel().and.size(points,2,kind=8)*size(orb)>50000)
       do i=1,size(orb)
          associate (sh=>orb(i)%basis)
             call normalized_contractions(sh,coef,stat)

@@ -302,3 +302,72 @@ PUBLICATIONS
 1. Matías A. Nitsche, Manuel Ferreria, Esteban E. Mocskos and Mariano C. González Lebrero, _GPU Accelerated Implementation of Density Functional Theory for Hybrid QM/MM Simulations_. J. Chem. Theory Comput., 2014, 10 (3), pp 959–967.
 
 2.  Uriel N. Morzan, Francisco F. Ramírez, M. Belén Oviedo, Cristián G. Sánchez, Damián A. Scherlis and Mariano C. González Lebrero, _Electron dynamics in complex environments with real-time time dependent density functional theory in a QM-MM framework_. J. Chem. Phys. 140, 164105 (2014).
+
+## Spherical CPU SCF profiling
+
+Set `LIO_SCF_PROFILE=1` to write `scf_profile.tsv` in the working directory.
+Use one directory per process. The first solve replaces the file and
+subsequent frames append. No trace flag is required. The profiler stops
+before gradients. For energy only, use LIOsolo with `writeforces=f`.
+
+Cycle 0 covers preparation from the start of the spherical step. Times are
+wall seconds. Within each cycle, `cycle_total` includes the stage timers
+and profiling overhead. Rows starting with `xc.` break down `xc_total`
+for local tiles only. The unassigned XC time includes gathering, scattering,
+allocation and tile setup. The spin update includes diagonalization.
+The initial guess includes any precomputation for dense grids.
+
+RSS and peak RSS are process-wide snapshots in KiB from Linux procfs
+(-1 if unavailable). Substages of local XC share the post-XC sampling
+point. The array_bytes column describes selected array capacities, not
+RSS increments. Zero means no payload reported. Grid counts the point,
+weight, owner, raw weight and mask arrays. Integrals counts S, T, V and
+the metric. Memo counts packed three-center values. Converger counts
+the packed DIIS Fock and residual histories. For local XC, xc.ao reports
+the largest tile of AO values and first derivatives. xc.density reports
+the largest combined tile buffers for density, potential, work, rho and
+derivatives. These exclude implicit compiler and BLAS temporaries.
+
+### Parallel spherical XC tiles (CPU)
+
+With `shell_local=t` and single-threaded OpenBLAS, LIO uses up to four
+OpenMP workers for independent XC tiles by default. With multithreaded
+OpenBLAS it traverses tiles in series. To request four workers explicitly, use
+
+```sh
+export OMP_NUM_THREADS=4
+export OPENBLAS_NUM_THREADS=1
+export LIO_XC_TILE_THREADS=4
+```
+
+The requested worker count is capped at the OpenMP team size returned by
+`omp_get_max_threads()`. Each worker holds its own temporary arrays for one
+tile. Grid evaluation inside a parallel tile loop runs serially. The energy
+and both spin potentials are accumulated in the original tile order.
+Parallel tiles require single-threaded OpenBLAS. Set LIO_XC_TILE_THREADS
+to 1 for the original serial tile traversal with OpenMP
+inside large grid evaluations. Dense XC and the gradient loop are unchanged.
+
+With profiling enabled, xc_total is elapsed wall time. In parallel mode
+xc.worker.* rows sum the individual tile times across workers. These overlap
+and cannot be added to or subtracted from wall time. Array capacities for
+these rows refer to one tile, not to the entire team.
+
+For a shared x86-64 cluster, build from a clean source tree with a common
+instruction set. A native build on a newer host can fail on older nodes.
+For example, with GNU compilers and pthread OpenBLAS, use
+
+```sh
+make cpu=1 cuda=0 spherical=1 precision=1 cpu_precision=1 ARCHFLAGS_CPU=-march=x86-64 ARCHFLAGS_FC="-march=x86-64 -mtune=generic" liosolo
+```
+
+Set OMP_NUM_THREADS to the CPUs assigned to the task and set
+OPENBLAS_NUM_THREADS=1 after activating the environment. Leave
+LIO_XC_TILE_THREADS unset for automatic selection. Check the linked BLAS
+provider on the target node. The automatic policy queries OpenBLAS at
+runtime. An OpenMP build of OpenBLAS may follow OMP_NUM_THREADS instead.
+With LIO_SCF_PROFILE=1, the line "Spherical XC tile workers requested"
+reports the selected count. If it is 1 with several CPUs available, check
+the BLAS threading model before overriding the policy. A separate libblas
+can resolve DGEMM independently of the OpenBLAS thread control functions.
+Use a consistent BLAS provider built for the target CPU family.

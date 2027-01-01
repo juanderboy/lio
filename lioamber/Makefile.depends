@@ -622,7 +622,7 @@ shell_dir := spherical
 $(OBJPATH)/shell_model.o: $(shell_dir)/shell_model.f90 $(addprefix $(OBJPATH)/,basis_data.o one_electron.o coulomb_fit.o subm_int3lu.o lio_interface.o garcha_mod.o)
 $(OBJPATH)/shell_solver.o: $(shell_dir)/shell_solver.f90 $(OBJPATH)/shell_model.o
 $(OBJPATH)/shell_gradient.o: $(shell_dir)/shell_gradient.f90 $(OBJPATH)/shell_solver.o
-$(OBJPATH)/spherical_cpu.o: $(shell_dir)/spherical_cpu.f90 $(OBJPATH)/shell_gradient.o $(addprefix $(OBJPATH)/,scf_extrapolation.o initial_guess.o converger_subs.o constants_mod.o lionml_data.o)
+$(OBJPATH)/spherical_cpu.o: $(shell_dir)/spherical_cpu.f90 $(OBJPATH)/openblas_interface.o $(OBJPATH)/shell_gradient.o $(addprefix $(OBJPATH)/,scf_extrapolation.o initial_guess.o converger_subs.o constants_mod.o lionml_data.o)
 shell_f90 := shell_model.o shell_solver.o shell_gradient.o spherical_cpu.o
 $(addprefix $(OBJPATH)/,$(shell_f90)): $(MAKEFILES) | $(OBJPATH)
 	$(FC) -fPIC -O3 -fopenmp -fexternal-blas -fimplicit-none -I$(OBJPATH) -J$(OBJPATH) -c $(filter %.f90,$^) -o $@

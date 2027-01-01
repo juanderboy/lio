@@ -33,7 +33,63 @@ module spherical_cpu
    integer, save :: occ(2),n,m
    logical, save :: amber=.false.,first_output=.true.
    real(dp), allocatable, save :: grad(:,:)
+   ! The spherical driver owns one solve. Profile output is serialized.
+   logical :: profiling=.false.
+   integer :: profile_unit,profile_frame=0,tile_threads=1
+   real(dp) :: section_start,xc_parts(4)
+   integer(8) :: max_ao_bytes,max_work_bytes
 contains
+   subroutine profile_begin()
+      character(16) :: flag
+      integer :: stat
+      call get_environment_variable("LIO_SCF_PROFILE",flag)
+      profiling=flag=="1"
+      if (.not.profiling) return
+      profile_frame=profile_frame+1
+      if (profile_frame==1) then
+         open(newunit=profile_unit,file="scf_profile.tsv",status="replace",action="write",iostat=stat)
+         if (stat/=0) error stop "cannot open scf_profile.tsv"
+         write(profile_unit,'(a)') "frame"//achar(9)//"cycle"//achar(9)//"stage"//achar(9)//"seconds"// &
+            achar(9)//"rss_KiB"//achar(9)//"peak_KiB"//achar(9)//"array_bytes"
+      else
+         open(newunit=profile_unit,file="scf_profile.tsv",position="append",action="write")
+      endif
+      section_start=omp_get_wtime()
+   end subroutine
+
+   subroutine profile_stage(cycle,label,bytes,duration)
+      integer, intent(in) :: cycle
+      character(*), intent(in) :: label
+      integer(8), optional, intent(in) :: bytes
+      real(dp), optional, intent(in) :: duration
+      integer :: u,stat
+      integer(8) :: rss,peak,payload
+      real(dp) :: seconds
+      character(128) :: line
+      character, parameter :: tab=achar(9)
+      if (.not.profiling) return
+      seconds=omp_get_wtime()-section_start
+      if (present(duration)) seconds=duration
+      payload=0
+      if (present(bytes)) payload=bytes
+      rss=-1
+      peak=-1
+      open(newunit=u,file="/proc/self/status",status="old",action="read",iostat=stat)
+      if (stat==0) then
+         do
+            read(u,'(a)',iostat=stat) line
+            if (stat/=0) exit
+            if (index(line,"VmHWM:")==1) read(line(7:),*) peak
+            if (index(line,"VmRSS:")==1) read(line(7:),*) rss
+            if (rss>=0.and.peak>=0) exit
+         enddo
+         close(u)
+      endif
+      write(profile_unit,'(i0,a,i0,3a,f0.8,3(a,i0))') profile_frame,tab,cycle,tab,label,tab,seconds,tab,rss,tab,peak,tab,payload
+      flush(profile_unit)
+      section_start=omp_get_wtime()
+   end subroutine
+
    subroutine configure(input,expected)
       character(*), intent(in) :: input
       integer, intent(in) :: expected
@@ -183,6 +239,11 @@ contains
       real(dp), allocatable :: xyz(:,:),s(:,:),t(:,:),v(:,:),metric(:,:),empty(:,:,:),points(:,:),weights(:)
       real(dp), allocatable :: raw(:),charges(:)
       integer(c_signed_char), allocatable :: mask(:,:)
+      call profile_begin()
+      if (shell_local) then
+         call configure_tile_threads()
+         if (profiling) print '(a,i0)',"Spherical XC tile workers requested: ",tile_threads
+      endif
       save_path=""
       if (last) save_path=shell_save
       if (allocated(grad)) deallocate(grad)
@@ -204,11 +265,16 @@ contains
       call enumerate(model%auxiliary,iz,xyz,aux)
       call plan_memo(orb,m,.true.,cache,bytes)
       if (bytes>4_8*1024**3) error stop "spherical MEMO tables exceed 4 GiB"
+      call profile_stage(0,"geometry_and_plan")
       call native_grid(orb,iz,xyz,shell_screen,points,weights,mask,ng,owner,raw)
+      call profile_stage(0,"grid",8_8*(size(points)+size(weights)+size(raw))+4_8*size(owner)+size(mask,kind=8))
       if (shell_local) call partition_grid(orb,points(:,:ng),weights(:ng),owner(:ng),raw(:ng),tiles)
+      call profile_stage(0,"partition")
       allocate(s(n,n),t(n,n),v(n,n),metric(m,m),empty(0,0,0))
       call integrals(orb,aux,xyz,iz,s,t,v,empty,metric,charges)
+      call profile_stage(0,"integrals",8_8*(3_8*n*n+int(m,8)*m))
       call build_packed(orb,aux,cache)
+      call profile_stage(0,"memo",bytes)
       call iterate(orb,aux,tiles,xyz,charges,owner(:ng),raw(:ng),grad,cache,metric,s,t+v,enuc,occ, &
                    points(:,:ng),weights(:ng),mask(:,:ng),predict, &
                    basis_set,shell_restart,save_path,energy)
@@ -254,6 +320,27 @@ contains
       call recenter_coords(rqm,r,natom,0)
    end subroutine
 
+   ! Keep BLAS single-threaded when independent tiles occupy the team.
+   ! Limit automatic concurrency to the validated four-worker memory budget.
+   subroutine configure_tile_threads()
+      use omp_lib, only: omp_get_max_threads
+      use openblas_interface, only: openblas_get_num_threads
+      character(32) :: value
+      integer :: status
+      tile_threads=1
+      call get_environment_variable("LIO_XC_TILE_THREADS",value,status=status)
+      if (status==1.or.len_trim(value)==0) then
+         if (openblas_get_num_threads()==1) tile_threads=min(4,omp_get_max_threads())
+         return
+      endif
+      if (status/=0.or.verify(trim(value),"0123456789")/=0) error stop "Invalid LIO_XC_TILE_THREADS"
+      read(value,*,iostat=status) tile_threads
+      if (status/=0.or.tile_threads<1) error stop "Invalid LIO_XC_TILE_THREADS"
+      tile_threads=min(tile_threads,omp_get_max_threads())
+      if (tile_threads>1.and.openblas_get_num_threads()/=1) &
+         error stop "Set OPENBLAS_NUM_THREADS=1 for parallel XC tiles"
+   end subroutine
+
    subroutine local_xc(orb,tiles,points,weights,p,exc,vx)
       type(shell), intent(in) :: orb(:)
       type(xc_tile), intent(in) :: tiles(:)
@@ -262,10 +349,15 @@ contains
       real(dp), allocatable :: ao(:,:,:),rho(:,:,:),dv(:,:,:),density(:,:,:)
       integer(c_signed_char) :: empty(0,0)
       type(shell), allocatable :: local(:)
-      real(dp) :: part
+      real(dp) :: part,tick,parts(4)
       integer :: b,i,j,m,n
       exc=0
       vx=0
+      ! Each worker owns one tile. Only the final scatter touches shared
+      ! matrices. Ordered accumulation preserves the serial summation order.
+      !$omp parallel do if(tile_threads>1) num_threads(tile_threads) schedule(dynamic,1) ordered &
+      !$omp& default(none) shared(orb,tiles,points,weights,p,exc,vx,profiling,xc_parts,max_ao_bytes,max_work_bytes) &
+      !$omp& private(i,j,m,n,ao,rho,dv,density,local,empty,part,tick,parts)
       do b=1,size(tiles)
          associate(t=>tiles(b))
             m=size(t%ao)
@@ -274,17 +366,32 @@ contains
             call local_shells(orb,t,local)
             allocate(ao(n,m,0:3),rho(4,n,2),dv(m,m,2),density(m,m,2))
             density=p(t%ao,t%ao,:)
+            if (profiling) tick=omp_get_wtime()
             call grid_values(local,points(:,t%lo:t%hi),ao,empty)
-            call xc(ao,weights(t%lo:t%hi),density,rho,part,dv)
+            if (profiling) then
+               parts=0
+               parts(1)=omp_get_wtime()-tick
+               call xc(ao,weights(t%lo:t%hi),density,rho,part,dv,timing=parts(2:4))
+            else
+               call xc(ao,weights(t%lo:t%hi),density,rho,part,dv)
+            endif
+            !$omp ordered
+            if (profiling) then
+               xc_parts=xc_parts+parts
+               max_ao_bytes=max(max_ao_bytes,32_8*n*m)
+               max_work_bytes=max(max_work_bytes,8_8*(16_8*n+4_8*m*m+int(n,8)*m))
+            endif
             exc=exc+part
             do j=1,m
                do i=1,m
                   vx(t%ao(i),t%ao(j),:)=vx(t%ao(i),t%ao(j),:)+dv(i,j,:)
                enddo
             enddo
+            !$omp end ordered
             deallocate(ao,rho,dv,density)
          end associate
       enddo
+      !$omp end parallel do
    end subroutine
 
    subroutine iterate(orb,aux,tiles,xyz,charges,owner,raw,grad,cache,metric,s,h,enuc,occ,points,weights,mask, &
@@ -333,6 +440,7 @@ contains
       ! Closed-shell operators hold total density, XC uses spin densities.
       np=size(old_density)
       allocate(alpha(np),beta(np))
+      call profile_stage(0,"orthogonalization")
       seeded=.false.
       if (allocated(vectors)) then
          lowdin=matmul(x,transpose(vectors))
@@ -394,6 +502,7 @@ contains
       call get_environment_variable("LIO_SPHERICAL_TRACE",trace_flag)
       trace_scf=trace_flag=="1"
       if (trace_scf.and..not.seeded) print '(a,f12.6)',"Spherical guess seconds ",omp_get_wtime()-started
+      call profile_stage(0,"guess")
       call converger_init(n,open)
       ! Packed densities use doubled off-diagonals. Seed convergence
       ! with the raw total density, as in the original spherical driver.
@@ -404,11 +513,13 @@ contains
       previous=1.d20
       gap=10
       switched=.false.
+      call profile_stage(0,"converger",8_8*spins*ndiis*n*n)
       iter=0
       converged=.false.
       if (trace_scf) print '(a)',"SPH_SCF iter E abs_dE dRho comm comm_a comm_b gap_a gap_b S2 depth seconds stop"
       do while (scf_next_iteration(iter,converged))
-         if (trace_scf) started=omp_get_wtime()
+         started=omp_get_wtime()
+         if (profiling) section_start=started
          gaps=-1
          p(:,:,1)=dens(1)%data_AO/factor
          if (open) then
@@ -416,18 +527,20 @@ contains
          else
             p(:,:,2)=p(:,:,1)
          endif
-         call build_potential()
+         call build_potential(iter)
          energy=enuc+sum(total*h)+ej+exc
          if (.not.ieee_is_finite(energy)) error stop "nonfinite spherical energy"
          do k=1,spins
             f=h+j+vx(:,:,k)
             call fock(k)%Sets_data_AO(f)
          enddo
+         call profile_stage(iter,"assemble_fock")
          if (open) then
             call converger_setup(iter,n,dens(1),fock(1),energy,xm,ym,dens(2),fock(2))
          else
             call converger_setup(iter,n,dens(1),fock(1),energy,xm,ym)
          endif
+         call profile_stage(iter,"converger_setup")
          next_gap=huge(1._dp)
          do k=1,spins
             call scf_update_spin(iter,k,occ(k),factor,gap,xm,fock(k),dens(k), &
@@ -439,12 +552,15 @@ contains
             endif
             if (.not.all(ieee_is_finite(dens(k)%data_AO))) error stop "nonfinite density"
          enddo
+         call profile_stage(iter,"spin_update_diag")
          total=dens(1)%data_AO
          if (open) total=total+dens(2)%data_AO
          call scf_accept_density(old_density,total,previous,energy,iter,converged,open,switched)
          if (iter==1) converged=.false.
+         elapsed=omp_get_wtime()-started
+         call profile_stage(iter,"accept_density")
+         call profile_stage(iter,"cycle_total",duration=elapsed)
          if (trace_scf) then
-            elapsed=omp_get_wtime()-started
             de=merge(abs(energy-previous),-1._dp,iter>1)
             s2=0
             if (open) then
@@ -460,6 +576,8 @@ contains
          previous=energy
          gap=next_gap
       enddo
+      call profile_stage(iter,"loop_exit")
+      if (profiling) close(profile_unit)
       call converger_finalise()
       call xm%destroy()
       call ym%destroy()
@@ -499,9 +617,19 @@ contains
       endif
       print '(a,f24.12)',"Spherical PBE energy (Eh) ",energy
    contains
-      subroutine build_potential()
+      subroutine build_potential(cycle)
+         integer, optional, intent(in) :: cycle
+         real(dp) :: tick
+         character(16) :: prefix
          total=sum(p,dim=3)
          call packed_j(cache,total,metric,j,ej,fit)
+         if (profiling.and.present(cycle)) then
+            call profile_stage(cycle,"ri_j_and_density_setup")
+            tick=section_start
+            xc_parts=0
+            max_ao_bytes=0
+            max_work_bytes=0
+         endif
          if (allocated(tiles)) then
             call local_xc(orb,tiles,points,weights,p,exc,vx)
          else
@@ -516,6 +644,17 @@ contains
                exc=exc+part
                vx=vx+dv
             enddo
+         endif
+         if (profiling.and.present(cycle)) then
+            call profile_stage(cycle,"xc_total",duration=omp_get_wtime()-tick)
+            if (allocated(tiles)) then
+               prefix="xc."
+               if (tile_threads>1) prefix="xc.worker."
+               call profile_stage(cycle,trim(prefix)//"ao",max_ao_bytes,duration=xc_parts(1))
+               call profile_stage(cycle,trim(prefix)//"density",max_work_bytes,duration=xc_parts(2))
+               call profile_stage(cycle,trim(prefix)//"pbe",duration=xc_parts(3))
+               call profile_stage(cycle,trim(prefix)//"fock",duration=xc_parts(4))
+            endif
          endif
       end subroutine
    end subroutine
