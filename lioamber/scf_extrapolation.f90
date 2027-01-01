@@ -126,17 +126,19 @@ end subroutine lowdin_vec_to_ao_vec
 ! Builds the metric-consistent predicted guess density from the Lowdin-space
 ! history and overwrites Pmat (closed) or rhoalpha/rhobeta + Pmat (open).
 subroutine scf_extrap_predict(M, MM, Pmat, rhoalpha, rhobeta, openshell, &
-                              r, ntatom, sqsm_inv)
+                              r, ntatom, sqsm_inv, predicted)
    implicit none
    integer, intent(in)    :: M, MM, ntatom
    logical, intent(in)    :: openshell
    LIODBLE, intent(inout) :: Pmat(MM), rhoalpha(:), rhobeta(:)
    LIODBLE, intent(in)    :: r(ntatom, 3), sqsm_inv(M, M)
 
+   logical, optional, intent(out) :: predicted
    integer :: order, ii, slot
    LIODBLE :: coef(max_order), fp
    LIODBLE, allocatable :: pred_sym(:)
 
+   if (present(predicted)) predicted=.false.
    if (.not. enabled)              return
    if (vlen /= MM)                 return
    if (hist_open .neqv. openshell) return
@@ -175,6 +177,7 @@ subroutine scf_extrap_predict(M, MM, Pmat, rhoalpha, rhobeta, openshell, &
       call lowdin_vec_to_ao_vec(M, MM, pred_sym, sqsm_inv, Pmat)
    endif
    deallocate(pred_sym)
+   if (present(predicted)) predicted=.true.
 end subroutine scf_extrap_predict
 
 ! Pushes the converged density (transformed to Lowdin space S^(1/2) P S^(1/2))

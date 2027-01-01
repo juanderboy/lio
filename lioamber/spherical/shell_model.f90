@@ -333,6 +333,78 @@ contains
       !$omp end parallel do
    end subroutine
 
+   ! Project spherical atomic screening charges into the existing Coulomb
+   ! fitting basis. Only the initial operator receives the added potential.
+   subroutine sap_screening(path,z,xyz,aux,metric,cache,hvec)
+      use ieee_arithmetic, only: ieee_is_finite
+      character(*), intent(in) :: path
+      integer, intent(in) :: z(:)
+      type(shell), intent(in) :: aux(:)
+      type(memo_cache), intent(in) :: cache
+      real(dp), intent(in) :: xyz(:,:),metric(:,:)
+      real(dp), intent(inout) :: hvec(:)
+      type(contracted_shell) :: atom(54)
+      real(dp) :: scale(54),pi
+      real(dp), allocatable :: w(:,:),two(:,:),rhs(:),fit(:),terms(:)
+      integer :: unit,stat,i,k,n,a,j
+      pi=acos(-1._dp)
+      open(newunit=unit,file=path,status="old",action="read",iostat=stat)
+      if (stat/=0) error stop "cannot open SAP file"
+      do
+         read(unit,*,iostat=stat) a,n
+         if (stat/=0) error stop "invalid SAP header or missing terminator"
+         if (a==0.and.n==0) exit
+         if (a<1.or.a>size(atom).or.n<1.or.n>256) error stop "invalid SAP element or size"
+         if (allocated(atom(a)%exponents)) error stop "duplicate SAP element"
+         associate(q=>atom(a))
+            q%l=0
+            allocate(q%exponents(n),q%coefficients(n,1))
+            do j=1,n
+               read(unit,*,iostat=stat) q%exponents(j),q%coefficients(j,1)
+               if (stat/=0) error stop "invalid SAP row"
+            enddo
+            if (.not.all(ieee_is_finite(q%exponents)).or.any(q%exponents<=0).or. &
+                .not.all(ieee_is_finite(q%coefficients))) error stop "invalid SAP primitive"
+            if (abs(sum(q%coefficients)-a)>1.d-6) error stop "invalid SAP atomic charge"
+            ! Input Gaussians have unit integral. metric_block normalizes
+            ! the contraction in L2, so recover its charge after normalization.
+            q%coefficients(:,1)=q%coefficients(:,1)*(q%exponents/(2*pi))**0.75_dp
+            call normalized_contractions(q,w,stat)
+            if (stat/=0) error stop "invalid SAP contraction"
+            scale(a)=a/sum(w(:,1)*(pi/q%exponents)**1.5_dp)
+            if (.not.ieee_is_finite(scale(a)).or.scale(a)<=0) error stop "invalid SAP normalization"
+         end associate
+      enddo
+      close(unit)
+      if (any(z<1).or.any(z>size(atom))) error stop "unsupported SAP atomic number"
+      do i=1,size(z)
+         if (.not.allocated(atom(z(i))%exponents)) error stop "missing SAP element"
+      enddo
+      allocate(rhs(size(metric,1)),source=0._dp)
+      !$omp parallel do schedule(dynamic) private(i,a,two,stat)
+      do k=1,size(aux)
+         associate(q=>aux(k))
+            do i=1,size(z)
+               a=z(i)
+               call metric_block(q%basis,atom(a),q%center,xyz(:,i),.true.,two,stat)
+               if (stat/=0) error stop "SAP projection failed"
+               rhs(q%first:q%last)=rhs(q%first:q%last)+scale(a)*two(:,1)
+            enddo
+         end associate
+      enddo
+      !$omp end parallel do
+      fit=matmul(metric,matmul(transpose(metric),rhs))
+      if (size(cache%idx)>0) then
+         terms=matmul(fit,cache%cool)
+         hvec(cache%idx)=hvec(cache%idx)+terms
+      endif
+      if (size(cache%idx_s)>0) then
+         terms=real(matmul(real(fit),cache%cools),dp)
+         hvec(cache%idx_s)=hvec(cache%idx_s)+terms
+      endif
+      if (.not.all(ieee_is_finite(hvec))) error stop "nonfinite SAP guess"
+   end subroutine
+
    subroutine packed_j(cache,density,metric,jmat,energy,fit)
       real(dp), optional, intent(out) :: fit(:)
       real(dp), optional, intent(out) :: energy

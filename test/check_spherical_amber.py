@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
 
 import numpy as np
 from check_shell_pbe import AUX, block
@@ -43,7 +44,7 @@ end program
 """
 
 
-def check(folder, unpaired, method, local):
+def check(folder, unpaired, method, local, sap):
     (folder/"probe.f90").write_text(DRIVER)
     subprocess.run(["gfortran", "-I"+str(LIB/"obj"), "probe.f90", "-L"+str(LIB),
                     "-llio-g2g", "-o", "probe"], cwd=folder, check=True)
@@ -54,6 +55,12 @@ def check(folder, unpaired, method, local):
     opts = "spherical=t,int_basis=f,basis_set='water.bas',igrid=3,igrid2=3,ndiis=15"
     spin = f"open=t,nunp={unpaired}," if unpaired else ""
     spin += f"conver_method={method}," if method else ""
+    if sap:
+        subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1]/"tools/sap_guess.py"),
+                        "H", "O", "-o", "sap.dat"], cwd=folder, check=True)
+        spin += "initial_guess=3,sap_file='sap.dat',"
+    # Compare gradients across warm and cold starts at the original test precision.
+    spin += "told=1.d-7,etold=1.d-7,"
     opts = spin + opts
     if local:
         opts += ",shell_local=t"
@@ -67,7 +74,10 @@ def check(folder, unpaired, method, local):
         frames.append((xyz,sites[:n]))
         stream.append(str(n))
         stream.extend(" ".join(map(str,row)) for row in xyz+sites[:n])
-    subprocess.run(["./probe"], cwd=folder, input="\n".join(stream)+"\n",text=True,check=True)
+    probe = subprocess.run(["./probe"], cwd=folder, input="\n".join(stream)+"\n",text=True,check=True,stdout=subprocess.PIPE)
+    assert probe.stdout.count("Spherical cold start initial_guess=")==1, probe.stdout
+    if sap:
+        assert "Spherical cold start initial_guess=3" in probe.stdout
     results = iter((folder/"result").read_text().splitlines())
     solo = [HOME/"liosolo/liosolo","-i","lio.in","-c","geom.xyz"]
     for k,(xyz,mm) in enumerate(frames):
@@ -98,8 +108,9 @@ def check(folder, unpaired, method, local):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--local", action="store_true", help="Compare local XC with dense named tables")
+    parser.add_argument("--sap", action="store_true", help="Check SAP once and ASPC on successive frames")
     args = parser.parse_args()
     for method in (None, 7):
         for unpaired in (0, 2):
             with tempfile.TemporaryDirectory() as tmp:
-                check(Path(tmp), unpaired, method, args.local)
+                check(Path(tmp), unpaired, method, args.local, args.sap)

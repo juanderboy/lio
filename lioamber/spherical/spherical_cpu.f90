@@ -5,7 +5,7 @@ module spherical_cpu
    use ieee_arithmetic, only: ieee_is_finite
    use shell_model, only: dp,shell,memo_cache,enumerate,native_grid,grid_values, &
                           integrals,plan_memo,build_packed,packed_j,diagonalize
-   use shell_model, only: xc_tile, partition_grid, local_shells
+   use shell_model, only: sap_screening,xc_tile, partition_grid, local_shells
    use scf_extrapolation, only: scf_extrap_predict,scf_extrap_store,scf_extrap_reset
    use scf_extrapolation, only: ao_vec_to_lowdin_vec,lowdin_vec_to_ao_vec
    use shell_gradient, only: spherical_gradient
@@ -15,13 +15,14 @@ module spherical_cpu
    use converger_subs, only: converger_init,converger_setup,scf_update_spin,converger_finalise, &
                               scf_accept_density,scf_next_iteration
    use packed_storage_interface, only: sprepack,spunpack_rho
-   use initial_guess_subs, only: initial_guess_1e
+   use initial_guess_data, only: initial_guess
+   use initial_guess_subs, only: initial_guess_1e,initial_guess_gwh
    use converger_data, only: nmax,told,etold,ndiis,conver_method,ad_cdiis_delta
    use garcha_mod, only: natom,nsol,iz,r,open,nunp,charge,iexch,igrid,igrid2,writeforces
    use basis_subs, only: inspect_basis,molecular_shells
    use basis_data, only: rmax,rmaxs,basis_set,int_basis,fitting_set
    use garcha_mod, only: ntatom,rqm,pc,writexyz,fcoord
-   use lionml_data, only: spherical,shell_screen,shell_local,shell_frames,shell_restart,shell_save
+   use lionml_data, only: sap_file,spherical,shell_screen,shell_local,shell_frames,shell_restart,shell_save
    implicit none
    private
    public :: spherical_energy, spherical_amber_init, spherical_step, spherical_finish, get_gradient
@@ -36,10 +37,12 @@ contains
       integer :: unit,stat,ndyn_steps,edyn_steps
       ! Strict subset until every option has a spherical implementation.
       namelist /lio/ natom,nsol,charge,open,nunp,iexch,igrid,igrid2,nmax,ndiis,told,etold,rmax,rmaxs, &
-                     conver_method,ad_cdiis_delta, &
+                     conver_method,ad_cdiis_delta,initial_guess,sap_file, &
                      spherical,basis_set,int_basis,fitting_set,writeforces,shell_screen,shell_local,shell_frames, &
                      shell_restart,shell_save,writexyz,fcoord
       namelist /lionml/ ndyn_steps,edyn_steps
+      initial_guess=0
+      sap_file=""
       shell_restart=""
       shell_save=""
       shell_frames=1
@@ -47,9 +50,9 @@ contains
       shell_local=.false.
       natom=expected
       nsol=0
-      told=1.d-7
-      ! Mixed MEMO contractions can fluctuate by several 1e-8 Eh.
-      etold=1.d-7
+      ! Set before the namelist read so explicit tolerances take precedence.
+      told=1.d-6
+      etold=1.d-6
       ndyn_steps=0
       edyn_steps=0
       open(newunit=unit,file=input,status="old",action="read")
@@ -60,6 +63,8 @@ contains
       close(unit)
       if (stat>0.or.ndyn_steps/=0.or.edyn_steps/=0.or.nsol<0.or.(nsol>0.and.shell_frames>1)) &
          error stop "invalid spherical options: use zero dynamics steps and one frame for external charges"
+      if (.not.any(initial_guess==[0,2,3])) error stop "spherical initial_guess must be 0 (core), 2 (GWH) or 3 (SAP)"
+      if ((initial_guess==3).neqv.(sap_file/="")) error stop "use sap_file with initial_guess=3 only"
       if (conver_method/=2.and.conver_method/=7) error stop "spherical SCF supports DIIS (2) or AD-CDIIS (7)"
       print '(a,i0)',"Spherical SCF conver_method=",conver_method
       if (.not.spherical.or.len_trim(basis_set)==0) error stop "missing spherical basis"
@@ -298,7 +303,7 @@ contains
       real(dp), allocatable :: ao(:,:,:),rho(:,:,:),dv(:,:,:)
       real(dp), allocatable :: lowdin(:,:),vectors(:,:)
       real(dp), allocatable :: old_density(:),alpha(:),beta(:),hvec(:)
-      logical :: converged,switched,keep_grid,used_pseudo
+      logical :: converged,switched,keep_grid,used_pseudo,seeded
       real(dp) :: electrons(2),sz,s2
       real(dp) :: exc,part,ej,previous,gap,next_gap,factor
       integer :: n,i,k,iter,lo,hi,nb,spins,np,first,last,streak(2)
@@ -316,22 +321,32 @@ contains
       enddo
       call xm%init(n,x)
       call ym%init(n,matmul(s,x))
-      ! Core guess. Closed-shell operators hold total density, XC uses spin densities.
+      ! Closed-shell operators hold total density, XC uses spin densities.
       np=size(old_density)
-      allocate(alpha(np),beta(np),hvec(np))
-      call sprepack("L",n,hvec,h)
-      call initial_guess_1e(n,np,occ(1),occ(2),open,hvec,x,old_density,alpha,beta)
+      allocate(alpha(np),beta(np))
+      seeded=.false.
       if (allocated(vectors)) then
-         ! Canonical eigenvectors can rotate between frames. Transport the
-         ! history in the symmetric Lowdin basis, independently of SCF gauge.
          lowdin=matmul(x,transpose(vectors))
          if (restart/="") then
             call checkpoint(restart,basis,n,occ,lowdin,alpha,beta,.true.)
             old_density=alpha
             if (open) old_density=alpha+beta
+            seeded=.true.
          else if (predict) then
-            call scf_extrap_predict(n,np,old_density,alpha,beta,open,r(:natom,:),natom,lowdin)
+            call scf_extrap_predict(n,np,old_density,alpha,beta,open,r(:natom,:),natom,lowdin,seeded)
          endif
+      endif
+      if (.not.seeded) then
+         allocate(hvec(np))
+         call sprepack("L",n,hvec,h)
+         print '(a,i0)',"Spherical cold start initial_guess=",initial_guess
+         if (initial_guess==3) call sap_screening(sap_file,iz,xyz,aux,metric,cache,hvec)
+         if (initial_guess==2) then
+            call initial_guess_gwh(n,np,occ(1),occ(2),open,hvec,s,x,old_density,alpha,beta)
+         else
+            call initial_guess_1e(n,np,occ(1),occ(2),open,hvec,x,old_density,alpha,beta)
+         endif
+         deallocate(hvec)
       endif
       if (open) then
          call spunpack_rho("L",n,alpha,c)
@@ -342,9 +357,8 @@ contains
          call spunpack_rho("L",n,old_density,c)
          call dens(1)%Sets_data_AO(c)
       endif
-      deallocate(hvec)
       call converger_init(n,open)
-      ! initial_guess_1e returns doubled off-diagonals. Seed convergence
+      ! Packed densities use doubled off-diagonals. Seed convergence
       ! with the raw total density, as in the original spherical driver.
       total=dens(1)%data_AO
       if (open) total=total+dens(2)%data_AO

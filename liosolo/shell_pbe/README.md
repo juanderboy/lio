@@ -38,6 +38,36 @@ it true also writes energy derivatives in Eh/bohr, QM first, then MM.
 The Amber dipole output is a zero placeholder. Do not use it as an observable.
 Short Sander tests cover interface behavior only.
 
+### Initial density and convergence
+
+The spherical driver uses a supplied electronic checkpoint first, then a
+valid ASPC prediction from previous geometries. Without either, it builds
+a starting density. This includes the first step of a fresh QM/MM run.
+A coordinate and velocity restart alone does not supply SCF history.
+
+The default `initial_guess=0` uses the core Hamiltonian. Experimental mode 2 reuses
+the generalized Wolfsberg–Helmholtz guess. Experimental mode 3 projects
+a superposition of atomic potentials (SAP) into the existing Coulomb
+fitting basis and uses the MEMO tables to screen the core for the initial
+diagonalization only. The projection depends on the fitting basis and
+integral cutoffs. The converged state can depend on the starting density,
+especially for transition metals. Compare spin, energy and forces.
+
+Generate screening data once with PySCF from the repository root, e.g.
+`python3 tools/sap_guess.py H C N O S Fe -o sap.dat`. In the run directory
+provide this file and set `initial_guess=3, sap_file='sap.dat'` in &lio.
+Include every QM element. The file contains SAPGRASPLARGE exponents and
+signed screening charges for unit-integral Gaussians. No PySCF installation
+is needed at runtime. Run `python3 test/check_spherical_amber.py --sap --local`
+to check cold starts and prediction at the regression test tolerances.
+
+Spherical LIOsolo and Amber default to told=1.d-6 for the density change
+and etold=1.d-6 hartree for the energy change. Both can be set explicitly
+in &lio. LIO also checks the DIIS residual. At these defaults the shared
+stationarity test permits a density change below 5.d-6 when the residual
+is below 1.d-4 and the energy criterion is met. Setting told below 1.d-6
+disables this alternative.
+
 The spherical driver accepts the default DIIS (conver_method=2) and
 adaptive CDIIS (conver_method=7). The latter uses the existing LIO
 ad_cdiis_delta threshold (default 0.01, strictly between zero and one).
@@ -79,7 +109,7 @@ For neutral sextet FeOH, an example lio.in is
 ```text
 &lio
  natom=3, charge=0, open=.true., nunp=5,
- nmax=100, ndiis=15, told=1.d-7, etold=1.d-7,
+ nmax=100, ndiis=15, told=1.d-6, etold=1.d-6,
  rmaxs=5, rmax=16
 /
 ```
