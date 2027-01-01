@@ -448,6 +448,82 @@ subroutine select_methods(diis_on, ediis_on, bdiis_on, rollback_on, niter, verbo
    endif
 end subroutine select_methods
 
+! Advance one spin channel after converger_setup. The previous ON orbitals
+! and eigenvalues must belong to this spin when allow_pseudo is true.
+! The spherical driver always requests a full diagonalization.
+subroutine scf_update_spin(iter, spin, nocc, occupation, gap, xmat, fock, dens, &
+                           coef_on, coef_ao, eigen, full_transform, allow_pseudo, streak, used_pseudo, diag_time)
+   use typedef_operator, only: operator
+   use typedef_cumat, only: cumat_r
+   use converger_data, only: conver_method, diis_error_spin
+   use gpu_timers_interface
+   use omp_lib, only: omp_get_wtime
+   implicit none
+   integer, intent(in) :: iter, spin, nocc
+   LIODBLE, intent(in) :: occupation, gap
+   type(cumat_r), intent(in) :: xmat
+   type(operator), intent(inout) :: fock, dens
+   LIODBLE, contiguous, intent(inout) :: coef_on(:,:), coef_ao(:,:), eigen(:)
+   logical, intent(in) :: full_transform, allow_pseudo
+   integer, intent(inout) :: streak
+   logical, intent(out) :: used_pseudo
+   LIODBLE, optional, intent(inout) :: diag_time
+   integer, parameter :: pseudo_max_streak = 8
+   LIODBLE, parameter :: pseudo_err_cut = 5.0D-2
+   integer :: n
+
+   n = size(coef_on,1)
+   if (size(eigen) /= n) error stop "SCF eigenvalue dimension mismatch"
+   call g2g_timer_sum_start('SCF acceleration')
+   call converger_fock(iter, n, fock, spin, nocc, gap, xmat)
+   call g2g_timer_sum_pause('SCF acceleration')
+
+   call g2g_timer_sum_start('SCF - Fock Diagonalization (sum)')
+   if (present(diag_time)) diag_time = diag_time - omp_get_wtime()
+   used_pseudo = .false.
+   if (allow_pseudo .and. conver_method > 1 .and. n >= 128 .and. &
+       diis_error_spin(spin) < pseudo_err_cut .and. streak < pseudo_max_streak) then
+      call fock%Pseudo_diagon_datamat(coef_on, eigen, n, nocc, diis_error_spin(spin), used_pseudo)
+   endif
+   if (used_pseudo) then
+      streak = streak + 1
+   else
+      call fock%Diagon_datamat(coef_on, eigen)
+      streak = 0
+   endif
+   call g2g_timer_sum_pause('SCF - Fock Diagonalization (sum)')
+   if (present(diag_time)) diag_time = diag_time + omp_get_wtime()
+
+   ! Keep each driver's BLAS shape: changing the number of columns can
+   ! change roundoff and the DIIS trajectory. Cartesian properties get a
+   ! full canonical transform at SCF exit.
+   call g2g_timer_sum_start('SCF - MOC base change (sum)')
+   if (full_transform) then
+      call xmat%multiply(coef_ao, coef_on)
+   else if (nocc > 0) then
+      call xmat%multiply(coef_ao(:,1:nocc),coef_on(:,1:nocc))
+   endif
+   call g2g_timer_sum_pause('SCF - MOC base change (sum)')
+   call g2g_timer_sum_start('Density build')
+   call dens%Dens_build(n, nocc, occupation, coef_ao)
+   call g2g_timer_sum_pause('Density build')
+end subroutine scf_update_spin
+
+! Both inputs must use the same off-diagonal convention. The Cartesian
+! integral driver doubles off-diagonals, the spherical driver uses raw P.
+! Always check against the previous iterate before replacing it.
+subroutine scf_accept_density(previous, current, old_energy, energy, iter, converged, open_shell, switched)
+   implicit none
+   LIODBLE, contiguous, intent(inout) :: previous(:)
+   LIODBLE, contiguous, intent(in) :: current(:,:)
+   LIODBLE, intent(in) :: old_energy, energy
+   integer, intent(in) :: iter
+   logical, intent(in) :: open_shell
+   logical, intent(out) :: converged, switched
+   call converger_check(previous, current, old_energy, energy, iter, converged, open_shell, switched)
+   call sprepack('L', size(current,1), previous, current)
+end subroutine scf_accept_density
+
 subroutine converger_check(rho_old, rho_new, energy_old, energy_new, &
                              n_iterations, is_converged, open_shell, ls_change)
    ! Checks convergence

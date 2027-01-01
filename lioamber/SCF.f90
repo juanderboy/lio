@@ -45,9 +45,9 @@ subroutine SCF(E, fock_aop, rho_aop, fock_bop, rho_bop)
    use SCF_aux       , only: seek_nan, standard_coefs, messup_densmat, fix_densmat
    use liosubs_math  , only: transform
    use converger_data, only: Rho_LS, nMax, have_c_on_occ, n_occ_on, f_occ_on, &
-                             C_on_occ, conver_method, diis_error_spin
-   use converger_subs, only: converger_init, converger_fock, converger_setup, &
-                             converger_check, rho_ls_init, do_rho_ls,         &
+                             C_on_occ
+   use converger_subs, only: converger_init, scf_update_spin, converger_setup, &
+                             scf_accept_density, rho_ls_init, do_rho_ls,         &
                              rho_ls_switch
    use typedef_operator, only: operator
    use typedef_cumat   , only: cumat_r
@@ -99,10 +99,8 @@ subroutine SCF(E, fock_aop, rho_aop, fock_bop, rho_bop)
    ! transform at SCF exit and for late-iter Woodbury-Cayley pseudo-diag).
    LIODBLE, allocatable :: morb_coefon_a(:,:), morb_coefon_b(:,:)
    logical :: have_morb_coefon
-   logical :: used_pseudo, last_used_pseudo_a, last_used_pseudo_b
+   logical :: last_used_pseudo_a, last_used_pseudo_b
    integer :: pseudo_streak_a, pseudo_streak_b
-   LIODBLE, parameter :: pseudo_err_cut = 5.0D-2
-   integer, parameter :: pseudo_max_streak = 8
 
 !------------------------------------------------------------------------------!
 !  TBDFT: variables to use as input for some subroutines instead of M and NCO
@@ -779,101 +777,23 @@ subroutine SCF(E, fock_aop, rho_aop, fock_bop, rho_bop)
       call g2g_timer_sum_pause('SCF acceleration setup')
       t_accel_w = omp_get_wtime() - t_iter0 - t_fock_w - t_build_w
 
-      ! Convergence accelerator processing.
-      ! In closed shell, rho_a is the total density matrix; in open shell,
-      ! it is the alpha density.
-      call g2g_timer_sum_start('SCF acceleration')
-      call converger_fock(niter, M_f, fock_aop, 1, NCOa_f, HL_gap, Xmat)
-      call g2g_timer_sum_pause('SCF acceleration')
-
-      ! Fock(ON) diagonalization (use exact Woodbury-Cayley O-V pseudo-diag
-      ! when near convergence with a clean gap; fall back to full DSYEVD
-      ! periodically or whenever rotation angles / gap safety gates trigger).
-      call g2g_timer_sum_start('SCF - Fock Diagonalization (sum)')
-      t_diag_w = t_diag_w - omp_get_wtime()
-      used_pseudo = .false.
-      if (have_morb_coefon .and. (conver_method > 1) .and. &
-          (tbdft_calc == 0) .and. (M_f >= 128) .and.       &
-          (diis_error_spin(1) < pseudo_err_cut) .and.      &
-          (pseudo_streak_a < pseudo_max_streak)) then
-         morb_energy = Eorbs
-         call fock_aop%Pseudo_diagon_datamat(morb_coefon_a, morb_energy, &
-                                             M_f, NCOa_f, diis_error_spin(1), &
-                                             used_pseudo)
-      endif
-      if (used_pseudo) then
-         pseudo_streak_a    = pseudo_streak_a + 1
-         last_used_pseudo_a = .true.
-      else
-         call fock_aop%Diagon_datamat( morb_coefon_a, morb_energy )
-         pseudo_streak_a    = 0
-         last_used_pseudo_a = .false.
-      endif
-      call g2g_timer_sum_pause('SCF - Fock Diagonalization (sum)')
-      t_diag_w = t_diag_w + omp_get_wtime()
-
-      ! Base change of occupied MO coefficients only (X * C_occ) during SCF;
-      ! virtual columns are not used by Dens_build and are transformed once
-      ! after convergence for properties/restarts.
-      call g2g_timer_sum_start('SCF - MOC base change (sum)')
-      if (NCOa_f > 0) then
-         call Xmat%multiply(morb_coefat(:, 1:NCOa_f), morb_coefon_a(:, 1:NCOa_f))
-      endif
-      call g2g_timer_sum_pause('SCF - MOC base change (sum)')
-
-      ! Builds the new AO density matrix from the occupied MO coefficients.
+      ! Keep the integral-specific doubled off-diagonals out of the operators.
+      call scf_update_spin(niter, 1, NCOa_f, ocupF, HL_gap, Xmat, fock_aop, rho_aop, &
+                           morb_coefon_a, morb_coefat, Eorbs, .false., have_morb_coefon .and. tbdft_calc == 0, &
+                           pseudo_streak_a, last_used_pseudo_a, t_diag_w)
       call g2g_timer_sum_start('Density build')
-      call rho_aop%Dens_build(M_f, NCOa_f, ocupF, morb_coefat)
       call rho_aop%Gets_data_AO(rho_a)
       call messup_densmat(rho_a)
       call g2g_timer_sum_pause('Density build')
 
-      Eorbs = morb_energy
-
       if (OPEN) then
-         ! In open shell, performs the previous operations for beta operators.
-         call g2g_timer_sum_start('SCF acceleration')
-         call converger_fock(niter, M_f, fock_bop, 2, NCOb_f, HL_gap, Xmat)
-         call g2g_timer_sum_pause('SCF acceleration')
-
-         ! Fock(ON) diagonalization (beta channel)
-         call g2g_timer_sum_start('SCF - Fock Diagonalization (sum)')
-         t_diag_w = t_diag_w - omp_get_wtime()
-         used_pseudo = .false.
-         if (have_morb_coefon .and. (conver_method > 1) .and. &
-             (tbdft_calc == 0) .and. (M_f >= 128) .and.       &
-             (diis_error_spin(2) < pseudo_err_cut) .and.      &
-             (pseudo_streak_b < pseudo_max_streak)) then
-            morb_energy = Eorbs_b
-            call fock_bop%Pseudo_diagon_datamat(morb_coefon_b, morb_energy, &
-                                                M_f, NCOb_f, diis_error_spin(2), &
-                                                used_pseudo)
-         endif
-         if (used_pseudo) then
-            pseudo_streak_b    = pseudo_streak_b + 1
-            last_used_pseudo_b = .true.
-         else
-            call fock_bop%Diagon_datamat( morb_coefon_b, morb_energy )
-            pseudo_streak_b    = 0
-            last_used_pseudo_b = .false.
-         endif
-         call g2g_timer_sum_pause('SCF - Fock Diagonalization (sum)')
-         t_diag_w = t_diag_w + omp_get_wtime()
-
-         ! Base change of occupied beta MO coefficients only during SCF.
-         call g2g_timer_sum_start('SCF - MOC base change (sum)')
-         if (NCOb_f > 0) then
-            call Xmat%multiply(morb_coefat(:, 1:NCOb_f), morb_coefon_b(:, 1:NCOb_f))
-         endif
-         call g2g_timer_sum_pause('SCF - MOC base change (sum)')
-
+         call scf_update_spin(niter, 2, NCOb_f, ocupF, HL_gap, Xmat, fock_bop, rho_bop, &
+                              morb_coefon_b, morb_coefat, Eorbs_b, .false., have_morb_coefon .and. tbdft_calc == 0, &
+                              pseudo_streak_b, last_used_pseudo_b, t_diag_w)
          call g2g_timer_sum_start('Density build')
-         call rho_bop%Dens_build(M_f, NCOb_f, ocupF, morb_coefat)
          call rho_bop%Gets_data_AO(rho_b)
-         call messup_densmat( rho_b )
+         call messup_densmat(rho_b)
          call g2g_timer_sum_pause('Density build')
-
-         Eorbs_b = morb_energy
       endif
       have_morb_coefon = .true.
 
@@ -926,9 +846,8 @@ subroutine SCF(E, fock_aop, rho_aop, fock_bop, rho_bop)
          call g2g_timer_sum_pause('Rho linear search')
 
          E = E + Eexact
-         call converger_check(Pmat_vec, rho_a, Evieja, E, niter, converged, &
+         call scf_accept_density(Pmat_vec, rho_a, Evieja, E, niter, converged, &
                               open, changed_to_LS)
-         call sprepack('L', M, Pmat_vec, rho_a)
       elseif (tbdft_calc == 0 .and. OPEN .and. &
               .not. ((rho_LS > 1) .and. (niter > 10))) then
          ! Open-shell DFT without active rho_LS: pack alpha/beta first, then
@@ -947,9 +866,8 @@ subroutine SCF(E, fock_aop, rho_aop, fock_bop, rho_bop)
          !$omp end parallel do
 
          E = E + Eexact
-         call converger_check(Pmat_vec, rho_a, Evieja, E, niter, converged, &
+         call scf_accept_density(Pmat_vec, rho_a, Evieja, E, niter, converged, &
                               open, changed_to_LS)
-         call sprepack('L', M, Pmat_vec, rho_a)
       else
          allocate ( xnano(M,M) )
 
@@ -989,11 +907,10 @@ subroutine SCF(E, fock_aop, rho_aop, fock_bop, rho_bop)
 
          E = E + Eexact
          ! Checks convergence criteria and starts linear search if able.
-         call converger_check(Pmat_vec, xnano, Evieja, E, niter, converged, &
+         call scf_accept_density(Pmat_vec, xnano, Evieja, E, niter, converged, &
                               open, changed_to_LS)
 
          ! Updates old density matrices with the new ones and updates energy.
-         call sprepack('L', M, Pmat_vec, xnano)
          if (OPEN) then
             if (tbdft_calc /= 0) then
                call sprepack('L', M, rhoalpha, rho_a0)

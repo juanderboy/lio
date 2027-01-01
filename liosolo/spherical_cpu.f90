@@ -8,8 +8,8 @@ module spherical_cpu
    use shell_solver, only: xc
    use typedef_operator, only: operator
    use typedef_cumat, only: cumat_r
-   use converger_subs, only: converger_init,converger_setup,converger_fock,converger_finalise, &
-                              converger_check
+   use converger_subs, only: converger_init,converger_setup,scf_update_spin,converger_finalise, &
+                              scf_accept_density
    use packed_storage_interface, only: sprepack,spunpack_rho
    use initial_guess_subs, only: initial_guess_1e
    use converger_data, only: nmax,told,etold,ndiis
@@ -101,9 +101,9 @@ contains
       real(dp), allocatable :: x(:,:),c(:,:),coef(:,:),eig(:),p(:,:,:),total(:,:),j(:,:),vx(:,:,:),f(:,:)
       real(dp), allocatable :: ao(:,:,:),rho(:,:,:),dv(:,:,:)
       real(dp), allocatable :: old_density(:),alpha(:),beta(:),hvec(:)
-      logical :: converged,switched,keep_grid
+      logical :: converged,switched,keep_grid,used_pseudo
       real(dp) :: exc,part,ej,energy,previous,gap,next_gap,factor
-      integer :: n,i,k,iter,lo,hi,nb,spins,np,first,last
+      integer :: n,i,k,iter,lo,hi,nb,spins,np,first,last,streak(2)
       n=size(s,1)
       spins=merge(2,1,open)
       factor=real(3-spins,dp)
@@ -132,6 +132,12 @@ contains
       endif
       deallocate(alpha,beta,hvec)
       call converger_init(n,open)
+      ! initial_guess_1e returns doubled off-diagonals. Seed convergence
+      ! with the raw total density, as in the original spherical driver.
+      total=dens(1)%data_AO
+      if (open) total=total+dens(2)%data_AO
+      call sprepack("L",n,old_density,total)
+      streak=0
       previous=1.d20
       gap=10
       nb=min(4096,size(weights))
@@ -170,19 +176,17 @@ contains
          else
             call converger_setup(iter,n,dens(1),fock(1),energy,xm,ym)
          endif
-         call sprepack("L",n,old_density,total)
          next_gap=huge(1._dp)
          do k=1,spins
-            call converger_fock(iter,n,fock(k),k,occ(k),gap,xm)
-            call fock(k)%Diagon_datamat(c,eig)
+            call scf_update_spin(iter,k,occ(k),factor,gap,xm,fock(k),dens(k), &
+                                 c,coef,eig,full_transform=.true.,allow_pseudo=.false., &
+                                 streak=streak(k),used_pseudo=used_pseudo)
             if (occ(k)>0.and.occ(k)<n) next_gap=min(next_gap,eig(occ(k)+1)-eig(occ(k)))
-            call xm%multiply(coef,c)
-            call dens(k)%Dens_build(n,occ(k),factor,coef)
             if (.not.all(ieee_is_finite(dens(k)%data_AO))) error stop "nonfinite density"
          enddo
          total=dens(1)%data_AO
          if (open) total=total+dens(2)%data_AO
-         call converger_check(old_density,total,previous,energy,iter,converged,open,switched)
+         call scf_accept_density(old_density,total,previous,energy,iter,converged,open,switched)
          if (iter>1.and.converged) exit
          previous=energy
          gap=next_gap
