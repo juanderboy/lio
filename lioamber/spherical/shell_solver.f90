@@ -19,16 +19,18 @@ module shell_solver
       end subroutine
    end interface
 contains
-   subroutine xc(ao,weights,p,rho,exc,vxc,partials,local)
+   subroutine xc(ao,weights,p,rho,exc,vxc,partials,local,projected)
       real(dp), optional, intent(out) :: partials(:,:,:),local(:)
       real(dp), intent(in) :: ao(:,:,0:),weights(:),p(:,:,:)
-      real(dp), intent(out) :: rho(:,:,:),exc,vxc(:,:,:)
+      real(dp), intent(out) :: rho(:,:,:),exc
+      real(dp), optional, intent(out) :: vxc(:,:,:),projected(:,:,:)
       real(dp), allocatable :: work(:,:),deriv(:,:,:)
       integer :: n,s,d,i,k
       n=size(weights)
       allocate(work(n,size(p,1)),deriv(4,n,2))
       do s=1,2
          work=matmul(ao(:,:,0),p(:,:,s))
+         if (present(projected)) projected(:,:,s)=2*work
          ! Traverse consecutive points, preserving the orbital summation order.
          rho(:,:,s)=0._dp
          do i=1,size(work,2)
@@ -41,6 +43,7 @@ contains
       if (.not.all(ieee_is_finite(rho))) error stop "non-finite density"
       call shell_pbe_points(n,rho,weights,deriv,exc,local)
       if (present(partials)) partials=deriv
+      if (.not.present(vxc)) return
       do s=1,2
          do i=1,size(work,2)
             work(:,i)=0.5_dp*deriv(1,:,s)*ao(:,i,0)
