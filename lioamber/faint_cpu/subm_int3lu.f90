@@ -56,7 +56,7 @@ module subm_int3lu
    use linalg_interface
    implicit none
    private
-   public :: int3lu
+   public :: int3lu, memo_fit
 
    ! Persistent work arrays — allocated once on first MEMO call, reused every
    ! iteration. Avoids 25 × 8 allocate/deallocate pairs per SCF run.
@@ -84,8 +84,7 @@ subroutine int3lu(E2, rho, Fmat_b, Fmat, Gmat, Ginv, Hmat, open_shell, memo, &
    logical :: do_fock
 
    double precision :: Ea, Eb
-   integer          :: ll(3), k_ind, kk_ind
-   integer          :: use_gpu
+
 
    ! BLAS function declarations
 
@@ -97,163 +96,8 @@ subroutine int3lu(E2, rho, Fmat_b, Fmat, Gmat, Ginv, Hmat, open_shell, memo, &
    MMd = Md * (Md + 1) / 2
 
    if (MEMO) then
-      call g2g_timer_start('int3lu - start')
-
-      ! Reallocate persistent work arrays only when sizes change (first call
-      ! or if basis changes between SCF runs in MD).
-      if (Md /= saved_Md .or. kknumd /= saved_kknumd .or. &
-          kknums /= saved_kknums) then
-         if (allocated(Rc_w))           deallocate(Rc_w)
-         if (allocated(aux_w))          deallocate(aux_w)
-         if (allocated(rho_gathered_w)) deallocate(rho_gathered_w)
-         if (allocated(terms_d_w))      deallocate(terms_d_w)
-         if (allocated(rho_s_w))        deallocate(rho_s_w)
-         if (allocated(Rc_s_w))         deallocate(Rc_s_w)
-         if (allocated(af_s_w))         deallocate(af_s_w)
-         if (allocated(terms_s_w))      deallocate(terms_s_w)
-
-         allocate(Rc_w(Md), aux_w(Md))
-         if (kknumd > 0) allocate(rho_gathered_w(kknumd), terms_d_w(kknumd))
-         if (kknums > 0) allocate(rho_s_w(kknums), Rc_s_w(Md), &
-                                  af_s_w(Md), terms_s_w(kknums))
-         saved_Md = Md
-         saved_kknumd = kknumd
-         saved_kknums = kknums
-      endif
-
-      do k_ind = 1, 3
-         Ll(k_ind) = k_ind * (k_ind - 1) / 2
-      enddo
-
-      ! The cool/cools GEMVs are DRAM-bandwidth-bound on the CPU (the two
-      ! matrices are streamed twice per iteration). When a GPU is available
-      ! and the matrices are large enough to amortize the PCIe round-trips,
-      ! they are kept GPU-resident (uploaded once per geometry; rebuilding
-      ! cool invalidates) and the four GEMVs run through cuBLAS. The gathers,
-      ! scatters and all Md-sized math stay on the CPU unchanged; only the
-      ! GEMV summation order shifts (ulp-level Fock change). Heme-class
-      ! open-shell iteration counts are chaotic either way — measured
-      ! distributions with and without the GPU path overlap (hybrid builds
-      ! are run-to-run nondeterministic; see
-      ! research/cpu/int3lu_gpu_offload_2026_06_10.md).
-      use_gpu = 0
-      call int3lu_gpu_ensure(cool, cools, Md, kknumd, kknums, use_gpu)
-
-      !--------------------------------------------------------------------
-      ! STEP 1: Rc accumulation
-      !   Rc(k) = sum over basis pairs kk of: rho(kkind(kk)) * cool(k, kk)
-      !--------------------------------------------------------------------
-
-      ! Double-precision integrals: Rc = cool(Md, kknumd) * rho_gathered
-      Rc_w = 0.0D0
-      if (kknumd > 0) then
-         do kk_ind = 1, kknumd
-            rho_gathered_w(kk_ind) = rho(kkind(kk_ind))
-         enddo
-      endif
-      ! Single-precision integrals: Rc += cools(Md, kknums) * rho_s
-      if (kknums > 0) then
-         do kk_ind = 1, kknums
-            rho_s_w(kk_ind) = real(rho(kkinds(kk_ind)))
-         enddo
-      endif
-
-      if (use_gpu == 1) then
-         call int3lu_gpu_rc(rho_gathered_w, rho_s_w, Rc_w, Rc_s_w)
-      else
-         if (kknumd > 0) call dgemv('N', Md, kknumd, 1.0D0, cool, Md, &
-                                    rho_gathered_w, 1, 0.0D0, Rc_w, 1)
-         if (kknums > 0) call sgemv('N', Md, kknums, 1.0, cools, Md, &
-                                    rho_s_w, 1, 0.0, Rc_s_w, 1)
-      endif
-      if (kknums > 0) then
-         do k_ind = 1, Md
-            Rc_w(k_ind) = Rc_w(k_ind) + dble(Rc_s_w(k_ind))
-         enddo
-      endif
-
-      !--------------------------------------------------------------------
-      ! STEP 2 & 3: Fitting coefficients (af = G^-1 Rc) and 2e energy (E2)
-      !--------------------------------------------------------------------
-      ! Initialize Fock matrix from one-electron integrals
-      if (do_fock) then
-         Fmat(1:MM) = Hmat(1:MM)
-         if (open_shell) Fmat_b(1:MM) = Hmat(1:MM)
-      endif
-
-      cholesky_memo: block
-         logical :: has_gchol
-         has_gchol = .false.
-         if (allocated(Gchol)) then
-            has_gchol = (size(Gchol, 1) == Md .and. size(Gchol, 2) == Md)
-         endif
-         if (has_gchol) then
-            ! Backward-stable Cholesky solve (G = U^T U):
-            !   U^T y = Rc  =>  y^T y = Rc^T G^-1 Rc  (O(sqrt(kappa(G))*u))
-            !   U  af = y   =>  af    = G^-1 Rc
-            ! Halves FLOPs & memory traffic vs two packed DSPMVs (Ginv + Gmat)
-            ! while preserving Dunlap variational accuracy (< 1e-11 Eh).
-            aux_w(1:Md) = Rc_w(1:Md)
-            call dtrsv('U', 'T', 'N', Md, Gchol, Md, aux_w, 1)
-            Ea = ddot(Md, aux_w, 1, aux_w, 1)
-            Eb = Ea
-            af(1:Md) = aux_w(1:Md)
-            call dtrsv('U', 'N', 'N', Md, Gchol, Md, af, 1)
-         else
-            call dspmv('L', Md, 1.0D0, Ginv, Rc_w, 1, 0.0D0, af, 1)
-            Ea = ddot(Md, af, 1, Rc_w, 1)
-            call dspmv('L', Md, 1.0D0, Gmat, af, 1, 0.0D0, aux_w, 1)
-            Eb = ddot(Md, af, 1, aux_w, 1)
-         endif
-      end block cholesky_memo
-
-      call g2g_timer_stop('int3lu - start')
-      call g2g_timer_start('int3lu')
-
-      !--------------------------------------------------------------------
-      ! STEP 4: Fock matrix update (Coulomb contribution)
-      !--------------------------------------------------------------------
-      if (do_fock) then
-         ! Coulomb terms per basis pair: terms = cool^T * af (and the
-         ! single-precision mirror). Open and closed shell differ only in
-         ! the scatter below.
-         if (kknums > 0) then
-            do k_ind = 1, Md
-               af_s_w(k_ind) = real(af(k_ind))
-            enddo
-         endif
-
-         if (use_gpu == 1) then
-            call int3lu_gpu_terms(af, af_s_w, terms_d_w, terms_s_w)
-         else
-            if (kknumd > 0) call dgemv('T', Md, kknumd, 1.0D0, cool, Md, &
-                                       af, 1, 0.0D0, terms_d_w, 1)
-            if (kknums > 0) call sgemv('T', Md, kknums, 1.0, cools, Md, &
-                                       af_s_w, 1, 0.0, terms_s_w, 1)
-         endif
-
-         if (open_shell) then
-            do kk_ind = 1, kknumd
-               Fmat(kkind(kk_ind))   = Fmat(kkind(kk_ind))   + terms_d_w(kk_ind)
-               Fmat_b(kkind(kk_ind)) = Fmat_b(kkind(kk_ind)) + terms_d_w(kk_ind)
-            enddo
-            do kk_ind = 1, kknums
-               Fmat(kkinds(kk_ind))   = Fmat(kkinds(kk_ind))   + &
-                                        dble(terms_s_w(kk_ind))
-               Fmat_b(kkinds(kk_ind)) = Fmat_b(kkinds(kk_ind)) + &
-                                        dble(terms_s_w(kk_ind))
-            enddo
-         else
-            do kk_ind = 1, kknumd
-               Fmat(kkind(kk_ind)) = Fmat(kkind(kk_ind)) + terms_d_w(kk_ind)
-            enddo
-            do kk_ind = 1, kknums
-               Fmat(kkinds(kk_ind)) = Fmat(kkinds(kk_ind)) + &
-                                      dble(terms_s_w(kk_ind))
-            enddo
-         endif
-      endif
-      call g2g_timer_stop('int3lu')
+      call memo_fit(MM,Md,kknumd,kknums,cool,cools,kkind,kkinds,af,rho, &
+                    Fmat_b,Fmat,Hmat,open_shell,do_fock,Ea,Eb,Gmat=Gmat,Ginv=Ginv)
    else
       ! Non-MEMO path: recompute integrals on the fly via GPU analytic code.
       ! Split fit into: (1) GPU Rc = (uv|P) rho_uv, (2) CPU Cholesky solve
@@ -310,5 +154,182 @@ subroutine int3lu(E2, rho, Fmat_b, Fmat, Gmat, Ginv, Hmat, open_shell, memo, &
    E2 = Ea - Eb / 2.D0
    return
 end subroutine int3lu
+
+! Shared MEMO contractions. The historical caller owns the device cache
+! and metric. Standalone spherical callers pass a CPU projector instead.
+subroutine memo_fit(MM,Md,kknumd,kknums,cool,cools,kkind,kkinds,af,rho, &
+                    Fmat_b,Fmat,Hmat,open_shell,do_fock,Ea,Eb,Gmat,Ginv,projector)
+   use basis_data, only: Gchol
+   integer, intent(in) :: MM,Md,kknumd,kknums
+   integer, intent(in) :: kkind(*),kkinds(*)
+   double precision, intent(in) :: cool(*),rho(:),Hmat(:)
+   real, intent(in) :: cools(*)
+   double precision, intent(inout) :: Fmat_b(:),Fmat(:)
+   double precision, intent(out) :: af(:),Ea,Eb
+   double precision, optional, intent(in) :: Gmat(:),Ginv(:),projector(:,:)
+   logical, intent(in) :: open_shell,do_fock
+   integer :: k_ind,kk_ind,use_gpu
+
+      if (.not.present(projector)) call g2g_timer_start('int3lu - start')
+
+      ! Reallocate persistent work arrays only when sizes change (first call
+      ! or if basis changes between SCF runs in MD).
+      if (Md /= saved_Md .or. kknumd /= saved_kknumd .or. &
+          kknums /= saved_kknums) then
+         if (allocated(Rc_w))           deallocate(Rc_w)
+         if (allocated(aux_w))          deallocate(aux_w)
+         if (allocated(rho_gathered_w)) deallocate(rho_gathered_w)
+         if (allocated(terms_d_w))      deallocate(terms_d_w)
+         if (allocated(rho_s_w))        deallocate(rho_s_w)
+         if (allocated(Rc_s_w))         deallocate(Rc_s_w)
+         if (allocated(af_s_w))         deallocate(af_s_w)
+         if (allocated(terms_s_w))      deallocate(terms_s_w)
+
+         allocate(Rc_w(Md), aux_w(Md))
+         if (kknumd > 0) allocate(rho_gathered_w(kknumd), terms_d_w(kknumd))
+         if (kknums > 0) allocate(rho_s_w(kknums), Rc_s_w(Md), &
+                                  af_s_w(Md), terms_s_w(kknums))
+         saved_Md = Md
+         saved_kknumd = kknumd
+         saved_kknums = kknums
+      endif
+
+
+      ! The cool/cools GEMVs are DRAM-bandwidth-bound on the CPU (the two
+      ! matrices are streamed twice per iteration). When a GPU is available
+      ! and the matrices are large enough to amortize the PCIe round-trips,
+      ! they are kept GPU-resident (uploaded once per geometry; rebuilding
+      ! cool invalidates) and the four GEMVs run through cuBLAS. The gathers,
+      ! scatters and all Md-sized math stay on the CPU unchanged; only the
+      ! GEMV summation order shifts (ulp-level Fock change). Heme-class
+      ! open-shell iteration counts are chaotic either way — measured
+      ! distributions with and without the GPU path overlap (hybrid builds
+      ! are run-to-run nondeterministic; see
+      ! research/cpu/int3lu_gpu_offload_2026_06_10.md).
+      use_gpu = 0
+      if (.not.present(projector)) call int3lu_gpu_ensure(cool, cools, Md, kknumd, kknums, use_gpu)
+
+      !--------------------------------------------------------------------
+      ! STEP 1: Rc accumulation
+      !   Rc(k) = sum over basis pairs kk of: rho(kkind(kk)) * cool(k, kk)
+      !--------------------------------------------------------------------
+
+      ! Double-precision integrals: Rc = cool(Md, kknumd) * rho_gathered
+      Rc_w = 0.0D0
+      if (kknumd > 0) then
+         do kk_ind = 1, kknumd
+            rho_gathered_w(kk_ind) = rho(kkind(kk_ind))
+         enddo
+      endif
+      ! Single-precision integrals: Rc += cools(Md, kknums) * rho_s
+      if (kknums > 0) then
+         do kk_ind = 1, kknums
+            rho_s_w(kk_ind) = real(rho(kkinds(kk_ind)))
+         enddo
+      endif
+
+      if (use_gpu == 1) then
+         call int3lu_gpu_rc(rho_gathered_w, rho_s_w, Rc_w, Rc_s_w)
+      else
+         if (kknumd > 0) call dgemv('N', Md, kknumd, 1.0D0, cool, Md, &
+                                    rho_gathered_w, 1, 0.0D0, Rc_w, 1)
+         if (kknums > 0) call sgemv('N', Md, kknums, 1.0, cools, Md, &
+                                    rho_s_w, 1, 0.0, Rc_s_w, 1)
+      endif
+      if (kknums > 0) then
+         do k_ind = 1, Md
+            Rc_w(k_ind) = Rc_w(k_ind) + dble(Rc_s_w(k_ind))
+         enddo
+      endif
+
+      !--------------------------------------------------------------------
+      ! STEP 2 & 3: Fitting coefficients (af = G^-1 Rc) and 2e energy (E2)
+      !--------------------------------------------------------------------
+      ! Initialize Fock matrix from one-electron integrals
+      if (do_fock) then
+         Fmat(1:MM) = Hmat(1:MM)
+         if (open_shell) Fmat_b(1:MM) = Hmat(1:MM)
+      endif
+
+      cholesky_memo: block
+         logical :: has_gchol
+         has_gchol = .false.
+         if (allocated(Gchol)) then
+            has_gchol = (size(Gchol, 1) == Md .and. size(Gchol, 2) == Md)
+         endif
+         if (present(projector)) then
+            ! Rank-revealing inverse square root for spherical auxiliaries.
+            aux_w = matmul(transpose(projector),Rc_w)
+            af = matmul(projector,aux_w)
+            Ea = ddot(Md,aux_w,1,aux_w,1)
+            Eb = Ea
+         else if (has_gchol) then
+            ! Backward-stable Cholesky solve (G = U^T U):
+            !   U^T y = Rc  =>  y^T y = Rc^T G^-1 Rc  (O(sqrt(kappa(G))*u))
+            !   U  af = y   =>  af    = G^-1 Rc
+            ! Halves FLOPs & memory traffic vs two packed DSPMVs (Ginv + Gmat)
+            ! while preserving Dunlap variational accuracy (< 1e-11 Eh).
+            aux_w(1:Md) = Rc_w(1:Md)
+            call dtrsv('U', 'T', 'N', Md, Gchol, Md, aux_w, 1)
+            Ea = ddot(Md, aux_w, 1, aux_w, 1)
+            Eb = Ea
+            af(1:Md) = aux_w(1:Md)
+            call dtrsv('U', 'N', 'N', Md, Gchol, Md, af, 1)
+         else
+            call dspmv('L', Md, 1.0D0, Ginv, Rc_w, 1, 0.0D0, af, 1)
+            Ea = ddot(Md, af, 1, Rc_w, 1)
+            call dspmv('L', Md, 1.0D0, Gmat, af, 1, 0.0D0, aux_w, 1)
+            Eb = ddot(Md, af, 1, aux_w, 1)
+         endif
+      end block cholesky_memo
+
+      if (.not.present(projector)) call g2g_timer_stop('int3lu - start')
+      if (.not.present(projector)) call g2g_timer_start('int3lu')
+
+      !--------------------------------------------------------------------
+      ! STEP 4: Fock matrix update (Coulomb contribution)
+      !--------------------------------------------------------------------
+      if (do_fock) then
+         ! Coulomb terms per basis pair: terms = cool^T * af (and the
+         ! single-precision mirror). Open and closed shell differ only in
+         ! the scatter below.
+         if (kknums > 0) then
+            do k_ind = 1, Md
+               af_s_w(k_ind) = real(af(k_ind))
+            enddo
+         endif
+
+         if (use_gpu == 1) then
+            call int3lu_gpu_terms(af, af_s_w, terms_d_w, terms_s_w)
+         else
+            if (kknumd > 0) call dgemv('T', Md, kknumd, 1.0D0, cool, Md, &
+                                       af, 1, 0.0D0, terms_d_w, 1)
+            if (kknums > 0) call sgemv('T', Md, kknums, 1.0, cools, Md, &
+                                       af_s_w, 1, 0.0, terms_s_w, 1)
+         endif
+
+         if (open_shell) then
+            do kk_ind = 1, kknumd
+               Fmat(kkind(kk_ind))   = Fmat(kkind(kk_ind))   + terms_d_w(kk_ind)
+               Fmat_b(kkind(kk_ind)) = Fmat_b(kkind(kk_ind)) + terms_d_w(kk_ind)
+            enddo
+            do kk_ind = 1, kknums
+               Fmat(kkinds(kk_ind))   = Fmat(kkinds(kk_ind))   + &
+                                        dble(terms_s_w(kk_ind))
+               Fmat_b(kkinds(kk_ind)) = Fmat_b(kkinds(kk_ind)) + &
+                                        dble(terms_s_w(kk_ind))
+            enddo
+         else
+            do kk_ind = 1, kknumd
+               Fmat(kkind(kk_ind)) = Fmat(kkind(kk_ind)) + terms_d_w(kk_ind)
+            enddo
+            do kk_ind = 1, kknums
+               Fmat(kkinds(kk_ind)) = Fmat(kkinds(kk_ind)) + &
+                                      dble(terms_s_w(kk_ind))
+            enddo
+         endif
+      endif
+      if (.not.present(projector)) call g2g_timer_stop('int3lu')
+end subroutine memo_fit
 end module subm_int3lu
 !%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%!

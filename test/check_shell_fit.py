@@ -1,4 +1,4 @@
-"""Validate direct spherical Coulomb fitting, including mixed Fe/light bases."""
+"""Validate direct and packed spherical Coulomb fitting, including mixed Fe/light bases."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -78,9 +78,28 @@ def check(exe, mol, small):
             np.testing.assert_array_equal(j, j.T)
             compare("PySCF J", j[np.tril_indices(mol.nao)], packed, 1e-8)
             compare("PySCF EJ", data[0], energy, 1e-7)
+            output = subprocess.check_output([exe, "fit", "packed"], cwd=folder, text=True)
+            print(output, flush=True)
+            cached = np.fromfile(folder / "result.bin")
+            cached_j = cached[1:].reshape(j.shape)
+            np.testing.assert_array_equal(cached_j, cached_j.T)
+            compare("packed J vs direct", cached_j, j, 1e-8)
+            compare("packed EJ vs direct", cached[0], data[0], 1e-7)
+            if small and 26 not in mol.atom_charges():
+                # Water has contracted pairs contributing to both tables.
+                for args in (["memo"], ["memo", "rmax=32"]):
+                    log = subprocess.check_output([exe, "fit", *args], cwd=folder, text=True)
+                    nd, ns = map(int, log.split("MEMO double and single pairs")[-1].split()[:2])
+                    assert nd + ns > mol.nao * (mol.nao + 1) // 2
+                    mixed = np.fromfile(folder / "result.bin")
+                    compare("mixed J", mixed[1:], data[1:], 1e-8)
+                    compare("mixed EJ", mixed[0], data[0], 1e-8)
             if small:
                 for mode in ("fixed", "scf") if mol.natm == 3 and not redundant and 26 not in mol.atom_charges() else ("fixed",):
-                    for options in ([], ["direct"]):
+                    variants = [[], ["direct"], ["packed"]]
+                    if 26 not in mol.atom_charges():
+                        variants.append(["memo"])
+                    for options in variants:
                         subprocess.run([exe, mode, *options], cwd=folder, check=True)
                         result = np.fromfile(folder / "result.bin", count=7+3*mol.nao**2)
                         if mode == "fixed":

@@ -1,5 +1,5 @@
 module shell_solver
-   use shell_model, only: dp, diagonalize, shell, direct_j
+   use shell_model, only: dp, diagonalize, shell, direct_j, packed_j, memo_cache
    use ieee_arithmetic, only: ieee_is_finite
    implicit none
    private
@@ -78,7 +78,8 @@ contains
 
    ! Two spin densities, including for a singlet. Use a common orthonormal
    ! basis for the two DIIS commutators. Never use an extrapolated energy.
-   subroutine solve(s,t,v,b,metric,ao,weights,occ,enuc,p,fixed,orb,aux)
+   subroutine solve(s,t,v,b,metric,ao,weights,occ,enuc,p,fixed,orb,aux,cache)
+      type(memo_cache), intent(in) :: cache
       type(shell), intent(in) :: orb(:),aux(:)
       real(dp), intent(in) :: s(:,:),t(:,:),v(:,:),b(:,:),metric(:,:),ao(:,:,0:),weights(:),enuc
       integer, intent(in) :: occ(2)
@@ -103,7 +104,9 @@ contains
       change=huge(1.d0)
       do iter=1,100
          total=sum(p,dim=3)
-         if (size(b)==0) then
+         if (allocated(cache%cool)) then
+            call packed_j(cache,total,metric,j)
+         else if (size(b)==0) then
             call direct_j(orb,aux,total,metric,j)
          else
             rhs=matmul(transpose(b),reshape(total,[n*n]))

@@ -24,13 +24,14 @@ pure subroutine metric_block(left,right,a,b,spherical,block,status)
 end subroutine
 
 ! (ij|P), component order and normalization as in one_electron_block.
-pure subroutine three_center_block(left,right,aux,a,b,c,spherical,block,status)
+pure subroutine three_center_block(left,right,aux,a,b,c,spherical,block,status,window)
+   real(dp), optional, intent(in) :: window(2)
    type(contracted_shell), intent(in) :: left,right,aux
    real(dp), intent(in) :: a(3),b(3),c(3)
    logical, intent(in) :: spherical
    real(dp), allocatable, intent(out) :: block(:,:,:)
    integer, intent(out) :: status
-   call evaluate(left,aux,a,c,spherical,block,status,right,b)
+   call evaluate(left,aux,a,c,spherical,block,status,right,b,window)
 end subroutine
 
 pure function component_map(l,spherical) result(t)
@@ -49,7 +50,8 @@ pure function component_map(l,spherical) result(t)
    endif
 end function
 
-pure subroutine evaluate(left,aux,a,c,spherical,block,status,right,b)
+pure subroutine evaluate(left,aux,a,c,spherical,block,status,right,b,window)
+   real(dp), optional, intent(in) :: window(2)
    type(contracted_shell), intent(in) :: left,aux
    type(contracted_shell), optional, intent(in) :: right
    real(dp), intent(in) :: a(3),c(3)
@@ -60,7 +62,7 @@ pure subroutine evaluate(left,aux,a,c,spherical,block,status,right,b)
    real(dp), allocatable :: ca(:,:),cb(:,:),cc(:,:),beta(:),ta(:,:),tb(:,:),tc(:,:)
    real(dp), allocatable :: raw(:,:,:),pair(:,:,:),mapped(:,:,:)
    integer, allocatable :: pa(:,:),pb(:,:),pc(:,:)
-   real(dp) :: center_b(3),weight
+   real(dp) :: center_b(3),weight,rexp
    integer :: lb,na,nb,nc,i,j,k,u,v,w,x,y,z
 
    status = 1
@@ -96,6 +98,10 @@ pure subroutine evaluate(left,aux,a,c,spherical,block,status,right,b)
    allocate(block(na*size(ca,2),nb*size(cb,2),nc*size(cc,2)),source=0.0_dp)
    do i=1,size(ca,1)
       do j=1,size(cb,1)
+         if (present(window)) then
+            rexp=left%exponents(i)*beta(j)*sum((a-center_b)**2)/(left%exponents(i)+beta(j))
+            if (rexp<window(1).or.rexp>=window(2)) cycle
+         endif
          do k=1,size(cc,1)
             call primitive(a,center_b,c,left%exponents(i),beta(j),aux%exponents(k),pa,pb,pc,raw)
             do z=1,size(pc,2)

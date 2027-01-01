@@ -5,11 +5,18 @@ module shell_model
    use one_electron, only: one_electron_block
    use coulomb_fit, only: metric_block, three_center_block
    use linalg_interface, only: dsyev
+   use subm_int3lu, only: memo_fit
    implicit none
    type shell
       type(contracted_shell) :: basis
       real(dp) :: center(3)
       integer :: first,last,atom
+   end type
+   type memo_cache
+      integer, allocatable :: start(:,:,:),idx(:),idx_s(:)
+      real(dp), allocatable :: cool(:,:)
+      real, allocatable :: cools(:,:)
+      real(dp) :: limits(0:2)
    end type
 contains
    subroutine enumerate(space,z,xyz,list)
@@ -89,6 +96,121 @@ contains
                enddo
             end associate
          enddo
+      enddo
+   end subroutine
+
+   ! Like int3mem, classify primitive products *before* contraction.
+   ! One contracted AO pair may contribute to both precision tables.
+   subroutine plan_memo(orb,m,mixed,cache,bytes)
+      use basis_data, only: rmax,rmaxs
+      type(shell), intent(in) :: orb(:)
+      integer, intent(in) :: m
+      logical, intent(in) :: mixed
+      type(memo_cache), intent(out) :: cache
+      integer(8), intent(out) :: bytes
+      integer :: i,j,u,v,t,np,counts(2)
+      real(dp) :: x,y,r2,rexp
+      logical :: active(2)
+      cache%limits=[0._dp,huge(1._dp),huge(1._dp)]
+      if (mixed) cache%limits=[0._dp,real(rmaxs,dp),real(rmax,dp)]
+      allocate(cache%start(2,size(orb),size(orb)),source=0)
+      counts=0
+      do i=1,size(orb)
+         do j=1,i
+            associate(a=>orb(i),d=>orb(j))
+               r2=sum((a%center-d%center)**2)
+               active=.false.
+               do u=1,size(a%basis%exponents)
+                  x=a%basis%exponents(u)
+                  do v=1,size(d%basis%exponents)
+                     y=d%basis%exponents(v)
+                     rexp=x*y*r2/(x+y)
+                     if (rexp<cache%limits(2)) active(merge(1,2,rexp<cache%limits(1)))=.true.
+                  enddo
+               enddo
+               np=(a%last-a%first+1)*(d%last-d%first+1)
+               if (i==j) np=(a%last-a%first+1)*(a%last-a%first+2)/2
+               do t=1,2
+                  if (.not.active(t)) cycle
+                  cache%start(t,i,j)=counts(t)+1
+                  counts(t)=counts(t)+np
+               enddo
+            end associate
+         enddo
+      enddo
+      bytes=(8_8*counts(1)+4_8*counts(2))*m
+      print *, "MEMO double and single pairs",counts
+      allocate(cache%idx(counts(1)),cache%idx_s(counts(2)))
+   end subroutine
+
+   subroutine build_packed(orb,aux,cache)
+      type(shell), intent(in) :: orb(:),aux(:)
+      type(memo_cache), intent(inout) :: cache
+      real(dp), allocatable :: block(:,:,:)
+      integer :: i,j,k,mu,nu,stat,n,m,t,col,ind
+      n=orb(size(orb))%last
+      m=aux(size(aux))%last
+      allocate(cache%cool(m,size(cache%idx)),cache%cools(m,size(cache%idx_s)))
+      !$omp parallel do schedule(dynamic) private(j,k,mu,nu,stat,block,t,col,ind)
+      do i=1,size(orb)
+         do j=1,i
+            do t=1,2
+               if (cache%start(t,i,j)==0) cycle
+               do k=1,size(aux)
+                  associate(a=>orb(i),d=>orb(j),q=>aux(k))
+                     call three_center_block(a%basis,d%basis,q%basis,a%center,d%center,q%center,.true., &
+                                             block,stat,cache%limits(t-1:t))
+                     if (stat/=0) error stop "bad MEMO three-center block"
+                     col=cache%start(t,i,j)
+                     do mu=a%first,a%last
+                        do nu=d%first,min(mu,d%last)
+                           ind=mu+(2*n-nu)*(nu-1)/2
+                           associate(vec=>block(mu-a%first+1,nu-d%first+1,:))
+                              if (t==1) then
+                                 if (k==1) cache%idx(col)=ind
+                                 cache%cool(q%first:q%last,col)=vec
+                              else
+                                 if (k==1) cache%idx_s(col)=ind
+                                 cache%cools(q%first:q%last,col)=real(vec)
+                              endif
+                           end associate
+                           col=col+1
+                        enddo
+                     enddo
+                  end associate
+               enddo
+            enddo
+         enddo
+      enddo
+      !$omp end parallel do
+   end subroutine
+
+   subroutine packed_j(cache,density,metric,jmat)
+      type(memo_cache), intent(in) :: cache
+      real(dp), intent(in) :: density(:,:),metric(:,:)
+      real(dp), intent(out) :: jmat(:,:)
+      real(dp), allocatable :: rho(:),fock(:),h(:),af(:)
+      real(dp) :: ea,eb,unused(1)
+      integer :: m,n,np,nu,k
+      n=size(density,1)
+      m=size(metric,1)
+      np=n*(n+1)/2
+      allocate(rho(np),fock(np),h(np),af(m))
+      h=0
+      k=1
+      do nu=1,n
+         rho(k)=density(nu,nu)
+         rho(k+1:k+n-nu)=2*density(nu+1:n,nu)
+         k=k+n-nu+1
+      enddo
+      ! Total density gives the same J for both spins. Zero H isolates J.
+      call memo_fit(np,m,size(cache%idx),size(cache%idx_s),cache%cool,cache%cools, &
+                    cache%idx,cache%idx_s,af,rho,unused,fock,h,.false.,.true.,ea,eb,projector=metric)
+      k=1
+      do nu=1,n
+         jmat(nu:n,nu)=fock(k:k+n-nu)
+         jmat(nu,nu+1:n)=jmat(nu+1:n,nu)
+         k=k+n-nu+1
       enddo
    end subroutine
 

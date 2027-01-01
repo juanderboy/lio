@@ -61,7 +61,7 @@ In screened fixed mode, `mask.bin` contains one signed byte per shell and
 point, shell index varying fastest (1 active, 0 skipped). The AO arrays are
 still dense. This path does not extend the legacy Cartesian driver or CUDA.
 
-## Direct Coulomb fitting
+## Direct and packed Coulomb fitting
 
 Append `direct` to `fixed` or `scf` to replace the dense three-center tensor
 with two passes over orbital shell pairs and auxiliary shells. This works
@@ -71,7 +71,34 @@ global metric projection and the second pass builds the symmetric J matrix.
 The metric is factored once per geometry. Three-center blocks are recomputed
 twice per density. This is a low-memory reference for timing and validation.
 
-For an isolated J calculation run `shell_pbe fit` without other options.
+Append `packed` instead of `direct` to build all three-center integrals
+once per geometry in double precision. Each lower-triangular orbital pair
+stores one contiguous vector of auxiliary integrals. Two BLAS matrix-vector
+products per density use the same global metric projection as direct J.
+Only off-diagonal density elements get a factor of two. No pairs are dropped.
+The cache costs 4*n*(n+1)*m bytes for n orbitals and m auxiliaries and
+counts toward the existing 1 GiB grid-mode limit.
+
+Both `packed` and `memo` use the same CPU gather, BLAS contractions and
+scatter as the production int3lu MEMO branch. The spherical builder uses
+the LIO lower-triangle column order and retains the spectral metric solver
+with its absolute 1e-10 cutoff. The Cartesian driver keeps its original
+metric solver and GPU dispatch. The spherical driver runs on CPU only.
+
+Use `memo` to test the int3mem primitive-product selection rule. With
+x = alpha*beta*R_AB^2/(alpha+beta) in atomic units, x < rmaxs goes to
+double and rmaxs <= x < rmax to single. Larger products in x are omitted.
+A contracted pair can occur in both tables. The standalone defaults are
+5 and 16. Use `memo rmax=32` to test a less aggressive cutoff. Compare
+against `packed` before relying on a cutoff for a new basis or geometry.
+The spherical driver evaluates each retained contribution in double before
+casting the single table. Its reported Coulomb energy is half the density
+contraction with the returned J, including any single-precision rounding.
+
+For an isolated J calculation run `shell_pbe fit` (direct) or use
+`shell_pbe fit packed` or `shell_pbe fit memo` (up to 4 GiB extra for the cache).
+Each cached mode reports build time and five contractions of the same density separately.
+Both modes report metric time. All timings are wall seconds.
 Use a zero grid count and supply both spin densities as in native fixed mode.
 The program skips grid generation, one-electron integrals and XC. The output
 stream contains only the Coulomb energy followed by J(n,n) in Fortran order.
@@ -83,7 +110,7 @@ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=4
 python3 test/check_shell_fit.py liosolo/shell_pbe/shell_pbe
 ```
 
-The test compares direct and dense fits, repeats with a redundant auxiliary
+The test compares packed, direct and dense fits, repeats with a redundant auxiliary
 and checks a water SCF. Append `--heme /path/to/qm.xyz` for a separate test
 on the first frame of a neutral doublet with 57 centers (atomic numbers,
 angstrom). This test supplies def2-TZVP for Fe and def2-SVP elsewhere through
