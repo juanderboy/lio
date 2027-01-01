@@ -45,20 +45,24 @@ valid ASPC prediction from previous geometries. Without either, it builds
 a starting density. This includes the first step of a fresh QM/MM run.
 A coordinate and velocity restart alone does not supply SCF history.
 
-The default `initial_guess=0` uses the core Hamiltonian. Experimental mode 2 reuses
-the generalized Wolfsberg–Helmholtz guess. Experimental mode 3 projects
+Explicit `initial_guess=0` uses the core Hamiltonian. Experimental mode 2 reuses
+the generalized Wolfsberg–Helmholtz guess. The spherical default (`initial_guess=3`) projects
 a superposition of atomic potentials (SAP) into the existing Coulomb
 fitting basis and uses the MEMO tables to screen the core for the initial
 diagonalization only. The projection depends on the fitting basis and
 integral cutoffs. The converged state can depend on the starting density,
 especially for transition metals. Compare spin, energy and forces.
 
-Generate screening data once with PySCF from the repository root, e.g.
-`python3 tools/sap_guess.py H C N O S Fe -o sap.dat`. In the run directory
-provide this file and set `initial_guess=3, sap_file='sap.dat'` in &lio.
-Include every QM element. The file contains SAPGRASPLARGE exponents and
-signed screening charges for unit-integral Gaussians. No PySCF installation
-is needed at runtime. Run `python3 test/check_spherical_amber.py --sap --local`
+Source `liohome.sh` as usual. Cold starts automatically read
+`$LIOHOME/dat/basis/sap_grasp_large.dat` (H through Xe). No guess options
+or PySCF installation are required at runtime. Restarts and ASPC take priority.
+The bundled data come from S. Lehtola's SAP_GRASP_LARGE version 1 (Basis Set
+Exchange), exported via PySCF with `tools/sap_guess.py`. Each element block
+contains exponents and signed screening charges for unit-integral Gaussians.
+To override the table, set `sap_file='sap.dat'` and include every QM element.
+For example, generate a subset with PySCF using
+`python3 tools/sap_guess.py H C N O S Fe -o sap.dat`.
+Run `python3 test/check_spherical_amber.py --sap --local`
 to check cold starts and prediction at the regression test tolerances.
 
 Spherical LIOsolo and Amber default to told=1.d-6 for the density change
@@ -67,6 +71,52 @@ in &lio. LIO also checks the DIIS residual. At these defaults the shared
 stationarity test permits a density change below 5.d-6 when the residual
 is below 1.d-4 and the energy criterion is met. Setting told below 1.d-6
 disables this alternative.
+
+### Experimental atomic guesses (spherical CPU)
+
+Modes 4 and 5 use neutral, spherically averaged atomic Hartree–Fock
+orbitals from PySCF. They are LIO variants inspired by PAtom and PModel,
+respectively. They do not reproduce a particular ORCA implementation.
+
+Generate a reusable native binary table from the exact combined external
+basis file produced by `tools/def2_basis.py` (def2-SVP or def2-TZVP,
+def2-universal-jfit). Use the same byte order on both machines.
+
+```sh
+python3 tools/atomic_guess.py heme.bas -o atoms.dat
+```
+
+Set `int_basis=f, basis_set='heme.bas', atom_file='atoms.dat'` and select
+one of the following options in the spherical &lio namelist.
+
+* `initial_guess=4` solves an extended Hückel problem in the span of
+  occupied neutral atomic orbitals. Diagonal elements are atomic orbital
+  energies. Off-diagonal elements use their mean times overlap times
+  1.75. The molecular occupations must fit this space. Point charges
+  enter the subsequent SCF, not this Hückel matrix.
+* `initial_guess=5` superposes neutral, spin-averaged atomic densities
+  and builds the native PBE Kohn–Sham matrix once, including any external
+  charges. Its eigenvectors are filled for the molecular charge and spin.
+  Count this extra Coulomb and XC build when comparing iteration costs.
+
+The table is checked against the full basis file on cold starts only.
+Checkpoints and successful ASPC predictions bypass both methods. With
+tracing enabled, `Spherical guess seconds` includes file reading and the
+model build, excluding the offline atomic calculation and common setup.
+Check spin, occupations and gradients when comparing different starts.
+
+### Optional SCF diagnostics
+
+Set `LIO_SPHERICAL_TRACE=1` to print one `SPH_SCF` header per geometry
+and one row per iteration. E and the maximum absolute orthonormal
+commutator elements (combined and per spin) describe the input density.
+The gaps (Eh) come from the diagonalized effective Fock matrices. S2
+uses the updated density. dRho is the shared convergence metric. The
+first absolute energy change and unavailable spin channels or gaps
+use -1. Depth counts selected DIIS vectors (zero for damping). Wall
+seconds exclude the diagnostic S2 contractions, which add cost for
+open shells. The final label distinguishes the direct density test
+from the relaxed stationarity test. Leave tracing off for benchmarks.
 
 The spherical driver accepts the default DIIS (conver_method=2) and
 adaptive CDIIS (conver_method=7). The latter uses the existing LIO
@@ -149,8 +199,18 @@ Becke weights. The RI-J derivative uses the selected primitive pairs at the
 current geometry. It does not differentiate threshold crossings or floating
 point rounding. For numerical checks set `rmaxs=24,rmax=24` to keep retained
 integrals in double precision and compare two displacement sizes. The test
-also covers the default mixed MEMO tables on water. This CPU reference
-recomputes derivative blocks and targets small systems.
+also covers the default mixed MEMO tables on water. The gradient follows the
+triangular orbital-pair traversal of Cartesian intsolG. It contracts the
+density and both center derivatives before looping over point charges, and
+prepares the fitted Hermite charges once per gradient. The attraction
+term uses all sites, matching the spherical energy. The RI-J window is
+unchanged. XC reuses the density projection and pair geometry for Becke
+weights. With `LIO_SPHERICAL_TRACE=1`, separate wall times are printed for
+the orbital pairs (including nuclear repulsion and setup), metric and XC.
+
+The fixed-density test below compares the combined non-XC gradient with
+central differences for two RI-J cutoffs. It includes multiple contractions,
+s through f orbitals, s through g auxiliary shells and two external sites.
 
 To check individual integral derivatives from s through g after building,
 run the following commands from the root with the LIO libraries active.
@@ -159,6 +219,8 @@ run the following commands from the root with the LIO libraries active.
 source liohome.sh
 gfortran -Ilioamber/obj test/test_shell_derivatives.f90 -Llioamber -llio-g2g -o "${TMPDIR:-/tmp}/test_shell_derivatives"
 "${TMPDIR:-/tmp}/test_shell_derivatives"
+gfortran -Ilioamber/obj test/check_gradient_pairs.f90 -Llioamber -llio-g2g -o "${TMPDIR:-/tmp}/check_gradient_pairs"
+"${TMPDIR:-/tmp}/check_gradient_pairs"
 ```
 
 ### Successive geometries and restart guesses

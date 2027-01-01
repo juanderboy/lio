@@ -34,7 +34,7 @@ module converger_data
    ! Tolerace for SCF convergence
    integer      :: nMax           = 100
    LIODBLE :: tolD           = 1.0D-6
-   LIODBLE :: EtolD          = 1.0D-1
+   LIODBLE :: EtolD          = 1.0D-6
 
    ! Noise-robust convergence (DIIS-family only). Near the fixed point the
    ! iteration-to-iteration density change rho_diff bounces inside the

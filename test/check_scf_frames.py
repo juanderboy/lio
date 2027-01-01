@@ -34,7 +34,7 @@ def limits(folder):
     for spherical in (False, True):
         opts = 'natom=3,open=.false.,nunp=0,charge=0'
         if not spherical:
-            opts += ',gpu_level=4,told=1.d-6,int_basis=t,basis_set="TZVP"'
+            opts += ',gpu_level=4,told=1.d-6,etold=1.d-6,int_basis=t,basis_set="TZVP"'
         n = steps(run(folder, WATER, opts, spherical))
         assert n > 3
         for limit in (n-1, n, n+1):

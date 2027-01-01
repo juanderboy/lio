@@ -1,11 +1,14 @@
 ! Shared spherical CPU driver for LIOsolo and Amber. Do not expand real harmonics into the
 ! historical Cartesian s/p/d arrays or initialise the Cartesian G2G driver.
 module spherical_cpu
+   use omp_lib, only: omp_get_wtime
+   use converger_subs, only: scf_diis_depth
+   use converger_data, only: rho_diff,diis_error,diis_error_spin
    use iso_c_binding, only: c_signed_char
    use ieee_arithmetic, only: ieee_is_finite
    use shell_model, only: dp,shell,memo_cache,enumerate,native_grid,grid_values, &
                           integrals,plan_memo,build_packed,packed_j,diagonalize
-   use shell_model, only: sap_screening,xc_tile, partition_grid, local_shells
+   use shell_model, only: atomic_seed,sap_screening,xc_tile, partition_grid, local_shells
    use scf_extrapolation, only: scf_extrap_predict,scf_extrap_store,scf_extrap_reset
    use scf_extrapolation, only: ao_vec_to_lowdin_vec,lowdin_vec_to_ao_vec
    use shell_gradient, only: spherical_gradient
@@ -22,7 +25,7 @@ module spherical_cpu
    use basis_subs, only: inspect_basis,molecular_shells
    use basis_data, only: rmax,rmaxs,basis_set,int_basis,fitting_set
    use garcha_mod, only: ntatom,rqm,pc,writexyz,fcoord
-   use lionml_data, only: sap_file,spherical,shell_screen,shell_local,shell_frames,shell_restart,shell_save
+   use lionml_data, only: atom_file,sap_file,spherical,shell_screen,shell_local,shell_frames,shell_restart,shell_save
    implicit none
    private
    public :: spherical_energy, spherical_amber_init, spherical_step, spherical_finish, get_gradient
@@ -37,11 +40,12 @@ contains
       integer :: unit,stat,ndyn_steps,edyn_steps
       ! Strict subset until every option has a spherical implementation.
       namelist /lio/ natom,nsol,charge,open,nunp,iexch,igrid,igrid2,nmax,ndiis,told,etold,rmax,rmaxs, &
-                     conver_method,ad_cdiis_delta,initial_guess,sap_file, &
+                     conver_method,ad_cdiis_delta,initial_guess,sap_file,atom_file, &
                      spherical,basis_set,int_basis,fitting_set,writeforces,shell_screen,shell_local,shell_frames, &
                      shell_restart,shell_save,writexyz,fcoord
       namelist /lionml/ ndyn_steps,edyn_steps
-      initial_guess=0
+      initial_guess=3
+      atom_file=""
       sap_file=""
       shell_restart=""
       shell_save=""
@@ -63,8 +67,10 @@ contains
       close(unit)
       if (stat>0.or.ndyn_steps/=0.or.edyn_steps/=0.or.nsol<0.or.(nsol>0.and.shell_frames>1)) &
          error stop "invalid spherical options: use zero dynamics steps and one frame for external charges"
-      if (.not.any(initial_guess==[0,2,3])) error stop "spherical initial_guess must be 0 (core), 2 (GWH) or 3 (SAP)"
-      if ((initial_guess==3).neqv.(sap_file/="")) error stop "use sap_file with initial_guess=3 only"
+      if (.not.any(initial_guess==[0,2,3,4,5])) error stop "spherical initial_guess must be 0, 2, 3, 4 or 5"
+      if ((initial_guess>=4).neqv.(atom_file/="")) error stop "use atom_file with initial_guess 4 or 5 only"
+      if (initial_guess>=4.and.int_basis) error stop "atomic guesses require external basis"
+      if (initial_guess/=3.and.sap_file/="") error stop "use sap_file with initial_guess=3 only"
       if (conver_method/=2.and.conver_method/=7) error stop "spherical SCF supports DIIS (2) or AD-CDIIS (7)"
       print '(a,i0)',"Spherical SCF conver_method=",conver_method
       if (.not.spherical.or.len_trim(basis_set)==0) error stop "missing spherical basis"
@@ -304,6 +310,9 @@ contains
       real(dp), allocatable :: lowdin(:,:),vectors(:,:)
       real(dp), allocatable :: old_density(:),alpha(:),beta(:),hvec(:)
       logical :: converged,switched,keep_grid,used_pseudo,seeded
+      logical :: trace_scf
+      character(8) :: trace_flag,reason
+      real(dp) :: gaps(2),started,de,elapsed
       real(dp) :: electrons(2),sz,s2
       real(dp) :: exc,part,ej,previous,gap,next_gap,factor
       integer :: n,i,k,iter,lo,hi,nb,spins,np,first,last,streak(2)
@@ -336,10 +345,32 @@ contains
             call scf_extrap_predict(n,np,old_density,alpha,beta,open,r(:natom,:),natom,lowdin,seeded)
          endif
       endif
+      nb=min(4096,size(weights))
+      ! Reuse small grids. On larger systems keep only one AO tile.
+      keep_grid=32_8*n*size(weights)<=256_8*1024**2
+      if (.not.allocated(tiles)) then
+         allocate(ao(merge(size(weights),nb,keep_grid),n,0:3),rho(4,nb,2))
+         if (keep_grid) call grid_values(orb,points,ao,mask)
+      endif
       if (.not.seeded) then
-         allocate(hvec(np))
-         call sprepack("L",n,hvec,h)
+         started=omp_get_wtime()
          print '(a,i0)',"Spherical cold start initial_guess=",initial_guess
+         if (initial_guess>=4) then
+            call atomic_seed(atom_file,basis,iz,model%orbital%first_sph,s,occ,initial_guess==4,p)
+         endif
+         if (initial_guess==5) then
+            ! One unpolarized PBE build from neutral atoms, outside DIIS history.
+            call build_potential()
+            f=h+j+vx(:,:,1)
+         endif
+      endif
+      if (.not.seeded.and.initial_guess/=4) then
+         allocate(hvec(np))
+         if (initial_guess==5) then
+            call sprepack("L",n,hvec,f)
+         else
+            call sprepack("L",n,hvec,h)
+         endif
          if (initial_guess==3) call sap_screening(sap_file,iz,xyz,aux,metric,cache,hvec)
          if (initial_guess==2) then
             call initial_guess_gwh(n,np,occ(1),occ(2),open,hvec,s,x,old_density,alpha,beta)
@@ -348,7 +379,10 @@ contains
          endif
          deallocate(hvec)
       endif
-      if (open) then
+      if (.not.seeded.and.initial_guess==4) then
+         call dens(1)%Sets_data_AO(p(:,:,1)*factor)
+         if (open) call dens(2)%Sets_data_AO(p(:,:,2))
+      else if (open) then
          call spunpack_rho("L",n,alpha,c)
          call dens(1)%Sets_data_AO(c)
          call spunpack_rho("L",n,beta,c)
@@ -357,6 +391,9 @@ contains
          call spunpack_rho("L",n,old_density,c)
          call dens(1)%Sets_data_AO(c)
       endif
+      call get_environment_variable("LIO_SPHERICAL_TRACE",trace_flag)
+      trace_scf=trace_flag=="1"
+      if (trace_scf.and..not.seeded) print '(a,f12.6)',"Spherical guess seconds ",omp_get_wtime()-started
       call converger_init(n,open)
       ! Packed densities use doubled off-diagonals. Seed convergence
       ! with the raw total density, as in the original spherical driver.
@@ -366,40 +403,20 @@ contains
       streak=0
       previous=1.d20
       gap=10
-      nb=min(4096,size(weights))
-      ! Reuse small grids. On larger systems keep only one AO tile.
-      keep_grid=32_8*n*size(weights)<=256_8*1024**2
-      if (.not.allocated(tiles)) then
-         allocate(ao(merge(size(weights),nb,keep_grid),n,0:3),rho(4,nb,2))
-         if (keep_grid) call grid_values(orb,points,ao,mask)
-      endif
       switched=.false.
       iter=0
       converged=.false.
+      if (trace_scf) print '(a)',"SPH_SCF iter E abs_dE dRho comm comm_a comm_b gap_a gap_b S2 depth seconds stop"
       do while (scf_next_iteration(iter,converged))
+         if (trace_scf) started=omp_get_wtime()
+         gaps=-1
          p(:,:,1)=dens(1)%data_AO/factor
          if (open) then
             p(:,:,2)=dens(2)%data_AO
          else
             p(:,:,2)=p(:,:,1)
          endif
-         total=sum(p,dim=3)
-         call packed_j(cache,total,metric,j,ej,fit)
-         if (allocated(tiles)) then
-            call local_xc(orb,tiles,points,weights,p,exc,vx)
-         else
-            exc=0
-            vx=0
-            do lo=1,size(weights),nb
-               hi=min(lo+nb-1,size(weights))
-               first=merge(lo,1,keep_grid)
-               last=first+hi-lo
-               if (.not.keep_grid) call grid_values(orb,points(:,lo:hi),ao(:last,:,:),mask(:,lo:hi))
-               call xc(ao(first:last,:,:),weights(lo:hi),p,rho(:,:hi-lo+1,:),part,dv)
-               exc=exc+part
-               vx=vx+dv
-            enddo
-         endif
+         call build_potential()
          energy=enuc+sum(total*h)+ej+exc
          if (.not.ieee_is_finite(energy)) error stop "nonfinite spherical energy"
          do k=1,spins
@@ -416,13 +433,30 @@ contains
             call scf_update_spin(iter,k,occ(k),factor,gap,xm,fock(k),dens(k), &
                                  c,coef,eig,full_transform=.true.,allow_pseudo=.false., &
                                  streak=streak(k),used_pseudo=used_pseudo)
-            if (occ(k)>0.and.occ(k)<n) next_gap=min(next_gap,eig(occ(k)+1)-eig(occ(k)))
+            if (occ(k)>0.and.occ(k)<n) then
+               gaps(k)=eig(occ(k)+1)-eig(occ(k))
+               next_gap=min(next_gap,gaps(k))
+            endif
             if (.not.all(ieee_is_finite(dens(k)%data_AO))) error stop "nonfinite density"
          enddo
          total=dens(1)%data_AO
          if (open) total=total+dens(2)%data_AO
          call scf_accept_density(old_density,total,previous,energy,iter,converged,open,switched)
          if (iter==1) converged=.false.
+         if (trace_scf) then
+            elapsed=omp_get_wtime()-started
+            de=merge(abs(energy-previous),-1._dp,iter>1)
+            s2=0
+            if (open) then
+               sz=0.5_dp*(occ(1)-occ(2))
+               s2=sz*(sz+1)+occ(2)-sum(matmul(dens(1)%data_AO,s)*matmul(s,dens(2)%data_AO))
+            endif
+            reason="continue"
+            if (converged) reason=merge("direct ","relaxed",rho_diff<told)
+            print '(a,i0,9(1x,es24.15),1x,i0,1x,f12.6,1x,a)',"SPH_SCF ",iter,energy,de,rho_diff, &
+               diis_error,diis_error_spin(1),merge(diis_error_spin(2),-1._dp,open),gaps,s2, &
+               scf_diis_depth(iter),elapsed,trim(reason)
+         endif
          previous=energy
          gap=next_gap
       enddo
@@ -464,6 +498,26 @@ contains
          if (predict) call scf_extrap_store(n,np,old_density,alpha,beta,open,r(:natom,:),natom,lowdin)
       endif
       print '(a,f24.12)',"Spherical PBE energy (Eh) ",energy
+   contains
+      subroutine build_potential()
+         total=sum(p,dim=3)
+         call packed_j(cache,total,metric,j,ej,fit)
+         if (allocated(tiles)) then
+            call local_xc(orb,tiles,points,weights,p,exc,vx)
+         else
+            exc=0
+            vx=0
+            do lo=1,size(weights),nb
+               hi=min(lo+nb-1,size(weights))
+               first=merge(lo,1,keep_grid)
+               last=first+hi-lo
+               if (.not.keep_grid) call grid_values(orb,points(:,lo:hi),ao(:last,:,:),mask(:,lo:hi))
+               call xc(ao(first:last,:,:),weights(lo:hi),p,rho(:,:hi-lo+1,:),part,dv)
+               exc=exc+part
+               vx=vx+dv
+            enddo
+         endif
+      end subroutine
    end subroutine
 
    ! Store a single converged guess in symmetric Lowdin coordinates.

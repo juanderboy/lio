@@ -189,6 +189,102 @@ contains
       enddo
    end subroutine
 
+   ! Neutral atomic RHF orbitals are stored once per element, in spherical AO order.
+   subroutine atomic_seed(path,basis,z,offset,s,occ,huckel,p)
+      use ieee_arithmetic, only: ieee_is_finite
+      character(*), intent(in) :: path,basis
+      integer, intent(in) :: z(:),offset(:),occ(2)
+      real(dp), intent(in) :: s(:,:)
+      logical, intent(in) :: huckel
+      real(dp), intent(out) :: p(:,:,:)
+      type atomic_data
+         real(dp), allocatable :: e(:),w(:),c(:,:)
+      end type
+      type(atomic_data) :: atom(36)
+      character(8) :: tag
+      character(:), allocatable :: raw,stored
+      integer :: u,stat,bytes,length,a,n,m,i,j,k,b,l,r
+      real(dp), allocatable :: c(:,:),e(:),ov(:,:),x(:,:),f(:,:),ev(:),mo(:,:)
+      inquire(file=basis,size=bytes)
+      if (bytes<1.or.bytes>64*1024**2) error stop "invalid atomic guess basis"
+      allocate(character(bytes) :: raw,stored)
+      open(newunit=u,file=basis,access="stream",form="unformatted",status="old",action="read")
+      read(u) raw
+      close(u)
+      open(newunit=u,file=path,access="stream",form="unformatted",status="old",action="read",iostat=stat)
+      if (stat/=0) error stop "cannot open atom_file"
+      read(u,iostat=stat) tag,length
+      if (stat/=0) error stop "missing atom_file header"
+      if (tag/="LIOATOM1".or.length/=bytes) error stop "incompatible atomic guess header"
+      read(u,iostat=stat) stored
+      if (stat/=0) error stop "truncated atomic basis"
+      if (stored/=raw) error stop "atom_file basis mismatch"
+      do
+         read(u,iostat=stat) a,n,m
+         if (stat/=0) error stop "truncated atomic table"
+         if (a==0.and.n==0.and.m==0) exit
+         if (a<1.or.a>size(atom).or.n<1.or.n>512.or.m<1.or.m>n) error stop "invalid atomic dimensions"
+         associate(t=>atom(a))
+            if (allocated(t%e)) error stop "duplicate atomic record"
+            allocate(t%e(m),t%w(m),t%c(n,m))
+            read(u,iostat=stat) t%e,t%w,t%c
+            if (stat/=0) error stop "truncated atomic orbitals"
+            if (.not.all(ieee_is_finite(t%e)).or..not.all(ieee_is_finite(t%w)).or. &
+                .not.all(ieee_is_finite(t%c))) error stop "nonfinite atomic orbitals"
+            if (any(t%w<=0).or.any(t%w>2.00000001_dp).or.abs(sum(t%w)-a)>1.d-7) error stop "invalid occupations"
+         end associate
+      enddo
+      close(u)
+      m=0
+      do i=1,size(z)
+         a=z(i)
+         if (a<1.or.a>size(atom)) error stop "unsupported atom"
+         if (.not.allocated(atom(a)%e)) error stop "missing atomic orbitals"
+         if (offset(i+1)-offset(i)/=size(atom(a)%c,1)) error stop "atomic AO count mismatch"
+         m=m+size(atom(a)%e)
+      enddo
+      p=0
+      if (huckel) allocate(c(size(s,1),m),e(m),source=0._dp)
+      b=0
+      do i=1,size(z)
+         l=offset(i)
+         r=offset(i+1)-1
+         associate(t=>atom(z(i)))
+            k=size(t%e)
+            if (huckel) then
+               c(l:r,b+1:b+k)=t%c
+               e(b+1:b+k)=t%e
+               b=b+k
+            else
+               p(l:r,l:r,1)=matmul(t%c*spread(t%w/2,1,r-l+1),transpose(t%c))
+            endif
+         end associate
+      enddo
+      if (.not.huckel) then
+         p(:,:,2)=p(:,:,1)
+         return
+      endif
+      ! Extended Huckel in the nonorthogonal occupied atomic subspace.
+      if (maxval(occ)>m) error stop "atomic Huckel space too small for occupations"
+      ov=matmul(transpose(c),matmul(s,c))
+      allocate(f(m,m),ev(m))
+      do j=1,m
+         do i=1,m
+            f(i,j)=0.875_dp*(e(i)+e(j))*ov(i,j)
+         enddo
+         f(j,j)=e(j)
+      enddo
+      call diagonalize(ov,ev)
+      if (minval(ev)<1.d-9) error stop "dependent atomic Huckel orbitals"
+      x=ov/spread(sqrt(ev),1,m)
+      f=matmul(transpose(x),matmul(f,x))
+      call diagonalize(f,ev)
+      mo=matmul(c,matmul(x,f(:,:maxval(occ))))
+      do k=1,2
+         p(:,:,k)=matmul(mo(:,:occ(k)),transpose(mo(:,:occ(k))))
+      enddo
+   end subroutine
+
    subroutine diagonalize(a,e)
       real(dp), intent(inout) :: a(:,:)
       real(dp), intent(out) :: e(:)
@@ -348,8 +444,19 @@ contains
       real(dp), allocatable :: w(:,:),two(:,:),rhs(:),fit(:),terms(:)
       integer :: unit,stat,i,k,n,a,j
       pi=acos(-1._dp)
-      open(newunit=unit,file=path,status="old",action="read",iostat=stat)
-      if (stat/=0) error stop "cannot open SAP file"
+      block
+         character(4096) :: home
+         if (len_trim(path)==0) then
+            call get_environment_variable("LIOHOME",home,status=stat)
+            if (stat/=0.or.len_trim(home)==0) error stop "set LIOHOME or supply sap_file for SAP"
+            open(newunit=unit,file=trim(home)//"/dat/basis/sap_grasp_large.dat", &
+                 status="old",action="read",iostat=stat)
+            if (stat/=0) error stop "cannot open bundled SAP table under LIOHOME/dat/basis"
+         else
+            open(newunit=unit,file=path,status="old",action="read",iostat=stat)
+            if (stat/=0) error stop "cannot open SAP file"
+         endif
+      end block
       do
          read(unit,*,iostat=stat) a,n
          if (stat/=0) error stop "invalid SAP header or missing terminator"
