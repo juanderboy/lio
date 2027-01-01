@@ -203,7 +203,10 @@ also covers the default mixed MEMO tables on water. The gradient follows the
 triangular orbital-pair traversal of Cartesian intsolG. It contracts the
 density and both center derivatives before looping over point charges, and
 prepares the fitted Hermite charges once per gradient. The attraction
-term uses all sites, matching the spherical energy. The RI-J window is
+term uses all sites, matching the spherical energy. With at least 64 external
+sites, the CPU evaluates Hermite derivatives in batches of up to 64 sites
+per worker, preserving the scalar order of accumulation. Smaller embeddings
+and QM nuclei retain the scalar recurrence. The RI-J window is
 unchanged. XC reuses the density projection and pair geometry for Becke
 weights. With `LIO_SPHERICAL_TRACE=1`, separate wall times are printed for
 the orbital pairs (including nuclear repulsion and setup), metric and XC.
@@ -211,6 +214,8 @@ the orbital pairs (including nuclear repulsion and setup), metric and XC.
 The fixed-density test below compares the combined non-XC gradient with
 central differences for two RI-J cutoffs. It includes multiple contractions,
 s through f orbitals, s through g auxiliary shells and two external sites.
+A second pass pads the same embedding with zero charges to compare scalar
+and batched gradients, including a one-site tail.
 
 To check individual integral derivatives from s through g after building,
 run the following commands from the root with the LIO libraries active.
@@ -251,8 +256,18 @@ of at most 1024 points. A whole shell can be omitted when a conservative
 bound for its values and first and second derivatives is below 1e-14
 everywhere in a tile. This per-shell bound does not guarantee a given SCF
 energy or gradient error. The SCF and gradient use the same active shells.
-Tiles are rebuilt when the geometry changes. Local contractions change the
-summation order and bypass the dense AO cache, so small systems may be slower.
+Tiles are rebuilt for each geometry. Local contractions change the summation
+order. The local SCF retains AO values and first derivatives in grid order
+up to 96 MiB, capped at one eighth of Linux MemAvailable and of the remaining
+cgroup v2 memory when a finite limit is visible at /sys/fs/cgroup.
+If MemAvailable is unavailable or the retained tiles would cover less than
+one quarter of the AO payload, the driver recomputes all tiles. Other tiles
+outside the budget are recomputed each cycle. The xc_cache profile row
+reports the planned payload in bytes. The driver releases the cache before
+gradients and evaluates Hessians only when needed.
+
+Identical spin density matrices share the density projection. The XC matrix
+is copied only when the two sets of PBE derivatives also match exactly.
 Do not combine this option with shell_screen. Coulomb cutoffs are unchanged.
 
 From the repository root, after activating the spherical build, run

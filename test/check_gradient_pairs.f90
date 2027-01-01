@@ -14,6 +14,7 @@ program check_gradient_pairs
    integer :: i,j,d,k,owner(0),z(3)
    real(dp) :: xyz(3,ns),charge(ns),p(n,n,2),zero(n,n),vx(n,n,2),fit(m),grad(3,ns),fd(3,ns)
    real(dp) :: points(3,0),empty(0),shift(3,ns),cut,error
+   real(dp) :: sites(3,68),charges(68),batched(3,68)
    real(dp), parameter :: step=1.d-5
 
    z=[1,6,8]
@@ -34,6 +35,17 @@ program check_gradient_pairs
    do k=1,2
       cut=merge(3.5_dp,24._dp,k==1)
       call spherical_gradient(orb,aux,tiles,xyz,z,charge,p,zero,zero,vx,fit,cut,points,empty,owner,empty,grad)
+      ! Pad with zero charges, placing the last site in a partial block.
+      sites=5._dp
+      charges=0
+      sites(:,:4)=xyz(:,:4)
+      charges(:4)=charge(:4)
+      sites(:,68)=xyz(:,5)
+      charges(68)=charge(5)
+      call spherical_gradient(orb,aux,tiles,sites,z,charges,p,zero,zero,vx,fit,cut,points,empty,owner,empty,batched)
+      if (.not.all(ieee_is_finite(batched))) error stop "nonfinite MM derivative"
+      if (maxval(abs(batched(:,[1,2,3,4,68])-grad))>1.d-11.or.any(batched(:,5:67)/=0)) &
+         error stop "batched MM gradient mismatch"
       do i=1,ns
          do d=1,3
             shift=0

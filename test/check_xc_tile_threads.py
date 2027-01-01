@@ -21,6 +21,7 @@ def run(root, workers, blas=1, profile=True, threads=4):
                                       "OPENBLAS_NUM_THREADS") in result.stdout, result.stdout
         return
     assert result.returncode == 0 and "Spherical PBE energy" in result.stdout, result.stdout
+    assert "1.00E-06 in Rho mean squared difference,  1.00E-06 Eh in energy differences." in result.stdout
     # Compare every trace field except elapsed seconds.
     steps = [fields[:-2] + fields[-1:] for line in result.stdout.splitlines()
              if (fields := line.split()) and fields[0] == "SPH_SCF" and fields[1].isdigit()]
@@ -28,6 +29,8 @@ def run(root, workers, blas=1, profile=True, threads=4):
     if profile:
         with (root / "scf_profile.tsv").open() as stream:
             rows = list(csv.DictReader(stream, delimiter="\t"))
+        cache = [int(row["array_bytes"]) for row in rows if row["stage"] == "xc_cache"]
+        assert len(cache) == 1 and 0 <= cache[0] <= 96 * 1024**2
         count = int(re.search(r"XC tile workers requested: (\d+)", result.stdout)[1])
         if workers is not None:
             assert count == min(workers, threads)

@@ -2,7 +2,7 @@ module hermite_integrals
    use iso_fortran_env, only: dp => real64
    implicit none
    private
-   public :: hermite, coulomb_derivatives
+   public :: hermite, coulomb_derivatives, coulomb_batch
    real(dp), parameter :: pi = acos(-1.0_dp)
 contains
 
@@ -97,6 +97,43 @@ pure subroutine coulomb_derivatives(p,pc,work)
          enddo
       enddo
       work(0,0,0) = (-2*p)**m*f(m)
+   enddo
+end subroutine
+
+! Same descending Hermite recurrence and axis choice as coulomb_derivatives.
+! The first index spans independent sites so each recurrence vectorizes.
+pure subroutine coulomb_batch(p,pc,work)
+   real(dp), intent(in) :: p,pc(:,:)
+   real(dp), intent(out) :: work(:,0:,0:,0:)
+   real(dp) :: f(0:ubound(work,2),size(pc,1)),power
+   integer :: n,m,d,i,j,k,axis,idx(3),a,b,c,l
+
+   n=ubound(work,2)
+   do l=1,size(pc,1)
+      call boys(p*dot_product(pc(l,:),pc(l,:)),f(:,l))
+   enddo
+   do m=n,0,-1
+      do d=n-m,1,-1
+         do k=0,d
+            do j=0,d-k
+               i=d-j-k
+               idx=[i,j,k]
+               axis=maxloc(idx,dim=1)
+               idx(axis)=idx(axis)-1
+               a=idx(1)
+               b=idx(2)
+               c=idx(3)
+               if (idx(axis)>0) then
+                  idx(axis)=idx(axis)-1
+                  work(:,i,j,k)=pc(:,axis)*work(:,a,b,c)+(idx(axis)+1)*work(:,idx(1),idx(2),idx(3))
+               else
+                  work(:,i,j,k)=pc(:,axis)*work(:,a,b,c)
+               endif
+            enddo
+         enddo
+      enddo
+      power=(-2*p)**m
+      work(:,0,0,0)=power*f(m,:)
    enddo
 end subroutine
 end module hermite_integrals

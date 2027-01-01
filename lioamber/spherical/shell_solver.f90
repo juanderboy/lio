@@ -28,11 +28,15 @@ contains
       real(dp), intent(out) :: rho(:,:,:),exc
       real(dp), optional, intent(out) :: vxc(:,:,:),projected(:,:,:)
       real(dp), allocatable :: work(:,:),deriv(:,:,:)
-      integer :: n,s,d,i,k
+      integer :: n,s,d,i,k,channels
       n=size(weights)
       if (present(timing)) tick=omp_get_wtime()
       allocate(work(n,size(p,1)),deriv(4,n,2))
-      do s=1,2
+      ! Closed shells supply identical spin matrices. Reuse only exact
+      ! matches, including when optional projections are requested.
+      channels=2
+      if (all(p(:,:,1)==p(:,:,2))) channels=1
+      do s=1,channels
          work=matmul(ao(:,:,0),p(:,:,s))
          if (present(projected)) projected(:,:,s)=2*work
          ! Traverse consecutive points, preserving the orbital summation order.
@@ -44,6 +48,10 @@ contains
          enddo
          rho(2:4,:,s)=2*rho(2:4,:,s)
       enddo
+      if (channels==1) then
+         rho(:,:,2)=rho(:,:,1)
+         if (present(projected)) projected(:,:,2)=projected(:,:,1)
+      endif
       if (.not.all(ieee_is_finite(rho))) error stop "non-finite density"
       if (present(timing)) then
          stamp=omp_get_wtime()
@@ -58,7 +66,10 @@ contains
       endif
       if (present(partials)) partials=deriv
       if (.not.present(vxc)) return
-      do s=1,2
+      if (channels==1) then
+         if (any(deriv(:,:,1)/=deriv(:,:,2))) channels=2
+      endif
+      do s=1,channels
          do i=1,size(work,2)
             work(:,i)=0.5_dp*deriv(1,:,s)*ao(:,i,0)
             do d=1,3
@@ -68,6 +79,7 @@ contains
          vxc(:,:,s)=matmul(transpose(ao(:,:,0)),work)
          vxc(:,:,s)=vxc(:,:,s)+transpose(vxc(:,:,s))
       enddo
+      if (channels==1) vxc(:,:,2)=vxc(:,:,1)
       if (present(timing)) then
          stamp=omp_get_wtime()
          timing(3)=timing(3)+(stamp-tick)

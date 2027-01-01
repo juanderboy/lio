@@ -7,12 +7,13 @@ module shell_gradient
    use one_electron, only: one_electron_block
    use coulomb_fit, only: metric_block
    use basis_subs, only: normalized_contractions,cartesian_powers,cartesian_to_spherical
-   use hermite_integrals, only: hermite,coulomb_derivatives
+   use hermite_integrals, only: hermite,coulomb_derivatives,coulomb_batch
    use omp_lib, only: omp_get_wtime,omp_in_parallel
    implicit none
    private
    public :: spherical_gradient
    real(dp), parameter :: pi=acos(-1._dp)
+   integer, parameter :: site_block=64
    type becke_pair
       real(dp) :: distance,asymmetry,vector(3)
    end type
@@ -87,10 +88,46 @@ contains
       enddo
    end subroutine
 
+   ! Keep site order for the center sums. Each OpenMP worker owns its
+   ! gradient and this small buffer, independent of the number of MM sites.
+   subroutine site_batch(p,center,xyz,charges,dw,n,acc,grad)
+      integer, intent(in) :: n
+      real(dp), intent(in) :: p,center(3),xyz(:,:),charges(:),dw(:,0:,0:,0:)
+      real(dp), intent(inout) :: acc(6),grad(:,:)
+      integer, parameter :: block=site_block
+      real(dp) :: r(block,0:n,0:n,0:n),pc(block,3),g(block,6),v(6)
+      integer :: lo,count,d,x,y,z,i,site
+      do lo=1,size(charges),block
+         count=min(block,size(charges)-lo+1)
+         do d=1,3
+            pc(:count,d)=center(d)-xyz(d,lo:lo+count-1)
+         enddo
+         call coulomb_batch(p,pc(:count,:),r(:count,:,:,:))
+         g=0
+         do z=0,n
+            do y=0,n-z
+               do x=0,n-z-y
+                  do d=1,6
+                     g(:count,d)=g(:count,d)+dw(d,x,y,z)*r(:count,x,y,z)
+                  enddo
+               enddo
+            enddo
+         enddo
+         do i=1,count
+            site=lo+i-1
+            if (charges(site)==0) cycle
+            v=-charges(site)*g(i,:)
+            acc=acc+v
+            grad(:,site)=grad(:,site)-v(:3)-v(4:)
+         enddo
+      enddo
+   end subroutine
+
    ! Like intsolG, traverse one triangle of orbital pairs and prepare
    ! primitive products outside the site loop. Both center derivatives
    ! share one Coulomb recurrence. Translation gives the site derivative.
-   subroutine pair_gradient(a,b,scale,rho,xyz,charges,sources,cut,grad)
+   subroutine pair_gradient(a,b,scale,rho,xyz,charges,sources,cut,grad,last_scalar)
+      integer, intent(in) :: last_scalar
       type(shell), intent(in) :: a,b
       type(fit_source), intent(in) :: sources(:)
       real(dp), intent(in) :: scale,rho(:,:),xyz(:,:),charges(:),cut
@@ -165,7 +202,7 @@ contains
                enddo
             enddo
             acc=0
-            do site=1,size(charges)
+            do site=1,last_scalar
                if (charges(site)==0.or.(ia==ib.and.site==ia)) cycle
                call coulomb_derivatives(p,center-xyz(:,site),r(:n,:n,:n))
                g=0
@@ -180,6 +217,9 @@ contains
                acc=acc+g
                grad(:,site)=grad(:,site)-g(:3)-g(4:)
             enddo
+            if (last_scalar<size(charges)) then
+               call site_batch(p,center,xyz(:,last_scalar+1:),charges(last_scalar+1:),dw,n,acc,grad(:,last_scalar+1:))
+            endif
             ! Apply the same primitive window as the forward RI-J build.
             ! Nuclear and external attraction above are unscreened in LIO.
             if (rexp<cut) then
@@ -220,7 +260,7 @@ contains
    subroutine spherical_gradient(orb,aux,tiles,xyz,z,charges,p,h,j,vx,fit,cut,points,weights,owner,raw,grad,workers,timing)
       integer, optional, intent(in) :: workers
       real(dp), optional, intent(out) :: timing(3)
-      integer :: nt
+      integer :: nt,last_scalar
       type(shell), intent(in) :: orb(:),aux(:)
       type(xc_tile), allocatable, intent(in) :: tiles(:)
       type(shell), allocatable :: local(:)
@@ -253,6 +293,9 @@ contains
             grad(:,b)=grad(:,b)-delta
          enddo
       enddo
+      ! Keep small embeddings on the original scalar path.
+      last_scalar=size(charges)
+      if (size(charges)-size(z)>=site_block) last_scalar=size(z)
       call prepare_fit(aux,fit,sources)
       !$omp parallel do schedule(dynamic) reduction(+:grad) private(b,d,ia,ib,stat,pair)
       do i=1,size(orb)
@@ -261,7 +304,7 @@ contains
                ia=a%atom+1
                ib=q%atom+1
                associate(rho=>density(a%first:a%last,q%first:q%last),ew=>w(a%first:a%last,q%first:q%last))
-                  if (b<=i) call pair_gradient(a,q,merge(1._dp,2._dp,b==i),rho,xyz,charges,sources,cut,grad)
+                  if (b<=i) call pair_gradient(a,q,merge(1._dp,2._dp,b==i),rho,xyz,charges,sources,cut,grad,last_scalar)
                   ! Overlap and kinetic derivatives need no electrostatic sites.
                   if (ia==ib) cycle
                   do d=1,3

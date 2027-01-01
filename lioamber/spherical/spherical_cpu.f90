@@ -29,6 +29,9 @@ module spherical_cpu
    implicit none
    private
    public :: spherical_energy, spherical_amber_init, spherical_step, spherical_finish, get_gradient
+   type tile_storage
+      real(dp), allocatable :: values(:,:,:)
+   end type
    type(molecular_shells), save :: model
    integer, save :: occ(2),n,m
    logical, save :: amber=.false.,first_output=.true.
@@ -343,7 +346,63 @@ contains
          error stop "Set OPENBLAS_NUM_THREADS=1 for parallel XC tiles"
    end subroutine
 
-   subroutine local_xc(orb,tiles,points,weights,p,exc,vx)
+   ! Use at most one eighth of available RAM and cgroup headroom.
+   ! Missing host accounting leaves the streaming implementation in use.
+   integer(8) function tile_budget() result(bytes)
+      integer :: u,stat
+      integer(8) :: available,limit,used
+      character(256) :: line
+      bytes=0
+      open(newunit=u,file="/proc/meminfo",status="old",action="read",iostat=stat)
+      if (stat/=0) return
+      do
+         read(u,'(a)',iostat=stat) line
+         if (stat/=0) exit
+         if (index(line,"MemAvailable:")==1) then
+            read(line(14:),*,iostat=stat) available
+            if (stat==0) bytes=min(96_8*1024**2,available*128_8)
+            exit
+         endif
+      enddo
+      close(u)
+      open(newunit=u,file="/sys/fs/cgroup/memory.max",status="old",action="read",iostat=stat)
+      if (stat/=0) return
+      read(u,'(a)',iostat=stat) line
+      close(u)
+      if (stat/=0.or.line=="max") return
+      read(line,*,iostat=stat) limit
+      if (stat/=0) return
+      open(newunit=u,file="/sys/fs/cgroup/memory.current",status="old",action="read",iostat=stat)
+      if (stat/=0) return
+      read(u,*,iostat=stat) used
+      close(u)
+      if (stat==0) bytes=min(bytes,max(0_8,limit-used)/8)
+   end function
+
+   subroutine plan_tiles(tiles,budget,saved)
+      type(xc_tile), intent(in) :: tiles(:)
+      integer(8), intent(in) :: budget
+      type(tile_storage), allocatable, intent(out) :: saved(:)
+      integer(8) :: total,bytes
+      integer :: i,last
+      total=0
+      last=0
+      bytes=0
+      do i=1,size(tiles)
+         total=total+32_8*(tiles(i)%hi-tiles(i)%lo+1)*size(tiles(i)%ao)
+         if (total<=budget) then
+            last=i
+            bytes=total
+         endif
+      enddo
+      ! Avoid retaining a negligible fraction of a large grid.
+      if (4*bytes<total) last=0
+      allocate(saved(last))
+      if (profiling) call profile_stage(0,"xc_cache",merge(bytes,0_8,last>0))
+   end subroutine
+
+   subroutine local_xc(orb,tiles,points,weights,p,exc,vx,saved)
+      type(tile_storage), intent(inout) :: saved(:)
       type(shell), intent(in) :: orb(:)
       type(xc_tile), intent(in) :: tiles(:)
       real(dp), intent(in) :: points(:,:),weights(:),p(:,:,:)
@@ -358,18 +417,23 @@ contains
       ! Each worker owns one tile. Only the final scatter touches shared
       ! matrices. Ordered accumulation preserves the serial summation order.
       !$omp parallel do if(tile_threads>1) num_threads(tile_threads) schedule(dynamic,1) ordered &
-      !$omp& default(none) shared(orb,tiles,points,weights,p,exc,vx,profiling,xc_parts,max_ao_bytes,max_work_bytes) &
+      !$omp& default(none) shared(saved,orb,tiles,points,weights,p,exc,vx,profiling,xc_parts,max_ao_bytes,max_work_bytes) &
       !$omp& private(i,j,m,n,ao,rho,dv,density,local,empty,part,tick,parts)
       do b=1,size(tiles)
          associate(t=>tiles(b))
             m=size(t%ao)
             if (m==0) cycle
             n=t%hi-t%lo+1
-            call local_shells(orb,t,local)
-            allocate(ao(n,m,0:3),rho(4,n,2),dv(m,m,2),density(m,m,2))
+            allocate(rho(4,n,2),dv(m,m,2),density(m,m,2))
             density=p(t%ao,t%ao,:)
             if (profiling) tick=omp_get_wtime()
-            call grid_values(local,points(:,t%lo:t%hi),ao,empty)
+            ! A tile belongs to exactly one worker until the loop barrier.
+            if (b<=size(saved)) call move_alloc(saved(b)%values,ao)
+            if (.not.allocated(ao)) then
+               call local_shells(orb,t,local)
+               allocate(ao(n,m,0:3))
+               call grid_values(local,points(:,t%lo:t%hi),ao,empty)
+            endif
             if (profiling) then
                parts=0
                parts(1)=omp_get_wtime()-tick
@@ -390,7 +454,12 @@ contains
                enddo
             enddo
             !$omp end ordered
-            deallocate(ao,rho,dv,density)
+            if (b<=size(saved)) then
+               call move_alloc(ao,saved(b)%values)
+            else
+               deallocate(ao)
+            endif
+            deallocate(rho,dv,density)
          end associate
       enddo
       !$omp end parallel do
@@ -418,6 +487,7 @@ contains
       real(dp), allocatable :: ao(:,:,:),rho(:,:,:),dv(:,:,:)
       real(dp), allocatable :: lowdin(:,:),vectors(:,:)
       real(dp), allocatable :: old_density(:),alpha(:),beta(:),hvec(:)
+      type(tile_storage), allocatable :: saved(:)
       logical :: converged,switched,keep_grid,used_pseudo,seeded
       logical :: trace_scf,repeated
       integer :: used_order
@@ -463,7 +533,9 @@ contains
       nb=min(4096,size(weights))
       ! Reuse small grids. On larger systems keep only one AO tile.
       keep_grid=32_8*n*size(weights)<=256_8*1024**2
-      if (.not.allocated(tiles)) then
+      if (allocated(tiles)) then
+         call plan_tiles(tiles,tile_budget(),saved)
+      else
          allocate(ao(merge(size(weights),nb,keep_grid),n,0:3),rho(4,nb,2))
          if (keep_grid) call grid_values(orb,points,ao,mask)
       endif
@@ -584,6 +656,7 @@ contains
          previous=energy
          gap=next_gap
       enddo
+      if (allocated(saved)) deallocate(saved)
       call profile_stage(iter,"loop_exit")
       call converger_finalise()
       call xm%destroy()
@@ -649,7 +722,7 @@ contains
             max_work_bytes=0
          endif
          if (allocated(tiles)) then
-            call local_xc(orb,tiles,points,weights,p,exc,vx)
+            call local_xc(orb,tiles,points,weights,p,exc,vx,saved)
          else
             exc=0
             vx=0
