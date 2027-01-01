@@ -303,6 +303,22 @@ PUBLICATIONS
 
 2.  Uriel N. Morzan, Francisco F. Ramírez, M. Belén Oviedo, Cristián G. Sánchez, Damián A. Scherlis and Mariano C. González Lebrero, _Electron dynamics in complex environments with real-time time dependent density functional theory in a QM-MM framework_. J. Chem. Phys. 140, 164105 (2014).
 
+## Live SCF output
+
+At verbosity 2 or higher, LIOsolo and Sander flush one row after each SCF
+cycle. Follow the redirected LIOsolo output or Sander's md.out with tail -f.
+The SCF number counts electronic solves, which may repeat within one MD step.
+Step counts cycles within that solve. Energy and signed dE are in hartree.
+The first dE is unavailable. dRho is the density change used by the solver.
+DIIS error is the commutator residual when available. Time is elapsed wall
+time per cycle in seconds, excluding initial guess preparation.
+
+The footer distinguishes direct convergence, relaxed convergence and cycle
+exhaustion. A relaxed stop can accept dRho above the displayed target.
+Use verbose=4 for Cartesian timing details. Set LIO_SCF_OUTPUT=legacy to
+restore the original convergence lines for older parsers. The decorative
+style option retains its original output.
+
 ## Spherical CPU SCF profiling
 
 Set `LIO_SCF_PROFILE=1` to write `scf_profile.tsv` in the working directory.
@@ -346,7 +362,16 @@ tile. Grid evaluation inside a parallel tile loop runs serially. The energy
 and both spin potentials are accumulated in the original tile order.
 Parallel tiles require single-threaded OpenBLAS. Set LIO_XC_TILE_THREADS
 to 1 for the original serial tile traversal with OpenMP
-inside large grid evaluations. Dense XC and the gradient loop are unchanged.
+inside large grid evaluations. The local XC gradient uses the same worker
+count and merges private QM contributions in tile order. Each worker also
+needs space for AO Hessians during force evaluation. Dense XC stays serial
+over tiles. Geometry preparation distributes independent shell pairs and
+full-grid Becke weights with OpenMP. Packed RI construction reuses normalized
+shell coefficients and component maps within each build.
+
+When gradients are requested, gradient.pairs, gradient.metric and gradient.xc
+report elapsed seconds in the profile. Memory is sampled after the gradient
+returns, so these rows share the same sampling point.
 
 With profiling enabled, xc_total is elapsed wall time. In parallel mode
 xc.worker.* rows sum the individual tile times across workers. These overlap

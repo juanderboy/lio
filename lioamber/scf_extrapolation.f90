@@ -126,7 +126,7 @@ end subroutine lowdin_vec_to_ao_vec
 ! Builds the metric-consistent predicted guess density from the Lowdin-space
 ! history and overwrites Pmat (closed) or rhoalpha/rhobeta + Pmat (open).
 subroutine scf_extrap_predict(M, MM, Pmat, rhoalpha, rhobeta, openshell, &
-                              r, ntatom, sqsm_inv, predicted)
+                              r, ntatom, sqsm_inv, predicted, repeated, used_order)
    implicit none
    integer, intent(in)    :: M, MM, ntatom
    logical, intent(in)    :: openshell
@@ -134,21 +134,31 @@ subroutine scf_extrap_predict(M, MM, Pmat, rhoalpha, rhobeta, openshell, &
    LIODBLE, intent(in)    :: r(ntatom, 3), sqsm_inv(M, M)
 
    logical, optional, intent(out) :: predicted
+   logical, optional, intent(in) :: repeated
+   integer, optional, intent(out) :: used_order
    integer :: order, ii, slot
    LIODBLE :: coef(max_order), fp
    LIODBLE, allocatable :: pred_sym(:)
 
+   if (present(used_order)) used_order=0
    if (present(predicted)) predicted=.false.
    if (.not. enabled)              return
    if (vlen /= MM)                 return
    if (hist_open .neqv. openshell) return
    if (stored < 1)                 return
 
-   fp = geo_fingerprint(r, ntatom)
-   if (.not. have_geo_fp)          return
-   if (transfer(fp, 0_8) == transfer(geo_fp_last, 0_8)) return
-
    order = min(stored, max_order)
+   if (present(repeated)) then
+      ! A repeated spherical frame has no resident AO density. Use only
+      ! the latest converged spin densities, even with a full history.
+      if (repeated) order=1
+   else
+      ! Cartesian drivers retain their AO density on a repeated frame.
+      fp = geo_fingerprint(r, ntatom)
+      if (.not. have_geo_fp) return
+      if (transfer(fp, 0_8) == transfer(geo_fp_last, 0_8)) return
+   endif
+   if (present(used_order)) used_order=order
    call aspc_coeffs(order, coef)
 
    allocate(pred_sym(MM))
@@ -183,8 +193,10 @@ end subroutine scf_extrap_predict
 ! Pushes the converged density (transformed to Lowdin space S^(1/2) P S^(1/2))
 ! onto the history ring buffer.
 subroutine scf_extrap_store(M, MM, Pmat, rhoalpha, rhobeta, openshell, &
-                            r, ntatom, sqsm)
+                            r, ntatom, sqsm, repeated)
    implicit none
+   logical, optional, intent(in) :: repeated
+   logical :: replace_head
    integer, intent(in) :: M, MM, ntatom
    logical, intent(in) :: openshell
    LIODBLE, intent(in) :: Pmat(MM), rhoalpha(:), rhobeta(:)
@@ -203,7 +215,13 @@ subroutine scf_extrap_store(M, MM, Pmat, rhoalpha, rhobeta, openshell, &
       call scf_extrap_reset()
    endif
 
-   head = mod(head, max_order) + 1
+   ! Refresh the current frame after reconvergence without aging history.
+   replace_head=.false.
+   if (present(repeated)) replace_head=repeated.and.stored>0
+   if (.not.replace_head) then
+      head = mod(head, max_order) + 1
+      stored = min(stored + 1, max_order)
+   endif
    if (openshell) then
       call ao_vec_to_lowdin_vec(M, MM, rhoalpha, sqsm, hist_a(:, head))
       call ao_vec_to_lowdin_vec(M, MM, rhobeta,  sqsm, hist_b(:, head))
@@ -211,7 +229,6 @@ subroutine scf_extrap_store(M, MM, Pmat, rhoalpha, rhobeta, openshell, &
    else
       call ao_vec_to_lowdin_vec(M, MM, Pmat, sqsm, hist_t(:, head))
    endif
-   stored = min(stored + 1, max_order)
 
    geo_fp_last = geo_fingerprint(r, ntatom)
    have_geo_fp = .true.

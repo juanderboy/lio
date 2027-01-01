@@ -310,6 +310,7 @@ contains
          allocate(charges,source=real(z,dp))
       endif
       call factor_metric(aux,metric)
+      !$omp parallel do schedule(dynamic) private(j,k,stat,ii,jj,kk,pair,three)
       do i=1,size(orb)
          do j=1,i
             associate (a=>orb(i),d=>orb(j))
@@ -341,6 +342,7 @@ contains
             end associate
          enddo
       enddo
+      !$omp end parallel do
    end subroutine
 
    ! Like int3mem, classify primitive products *before* contraction.
@@ -388,12 +390,23 @@ contains
    end subroutine
 
    subroutine build_packed(orb,aux,cache)
+      use coulomb_fit, only: fit_shell,prepare_fit_shell,contract_fit
+      type(fit_shell), allocatable :: ao(:),fit(:)
       type(shell), intent(in) :: orb(:),aux(:)
       type(memo_cache), intent(inout) :: cache
       real(dp), allocatable :: block(:,:,:)
       integer :: i,j,k,mu,nu,stat,n,m,t,col,ind
       n=orb(size(orb))%last
       m=aux(size(aux))%last
+      allocate(ao(size(orb)),fit(size(aux)))
+      do i=1,size(orb)
+         call prepare_fit_shell(orb(i)%basis,.true.,ao(i),stat)
+         if (stat/=0) error stop "invalid MEMO orbital shell"
+      enddo
+      do i=1,size(aux)
+         call prepare_fit_shell(aux(i)%basis,.true.,fit(i),stat)
+         if (stat/=0) error stop "invalid MEMO fitting shell"
+      enddo
       allocate(cache%cool(m,size(cache%idx)),cache%cools(m,size(cache%idx_s)))
       !$omp parallel do schedule(dynamic) private(j,k,mu,nu,stat,block,t,col,ind)
       do i=1,size(orb)
@@ -402,7 +415,7 @@ contains
                if (cache%start(t,i,j)==0) cycle
                do k=1,size(aux)
                   associate(a=>orb(i),d=>orb(j),q=>aux(k))
-                     call three_center_block(a%basis,d%basis,q%basis,a%center,d%center,q%center,.true., &
+                     call contract_fit(ao(i),ao(j),fit(k),a%center,d%center,q%center, &
                                              block,stat,cache%limits(t-1:t))
                      if (stat/=0) error stop "bad MEMO three-center block"
                      col=cache%start(t,i,j)

@@ -539,7 +539,7 @@ end subroutine scf_accept_density
 subroutine converger_check(rho_old, rho_new, energy_old, energy_new, &
                              n_iterations, is_converged, open_shell, ls_change)
    ! Checks convergence
-   use fileio        , only: write_energy_convergence
+
    use converger_data, only: told, Etold, rho_diff, diis_error, conver_method, &
                              rho_LS, nMax, conv_commut_tol, conv_rho_relax,    &
                              conv_ediff_tol
@@ -600,9 +600,58 @@ subroutine converger_check(rho_old, rho_new, energy_old, energy_new, &
          endif
       endif
    endif
-   call write_energy_convergence(n_iterations, energy_new, rho_diff, told, &
-                                 e_diff, etold)
+
    if ((rho_LS == 1) .and. (n_iterations == nMax) .and. (.not. is_converged)) &
       call rho_ls_switch(open_shell, size(rho_old), LS_change)
 
 end subroutine converger_check
+
+
+! Called by both drivers after any first-cycle veto and budget extension.
+subroutine scf_progress(iter,energy,previous,elapsed,converged)
+   use iso_fortran_env, only: output_unit
+   use fileio_data, only: verbose,style
+   use fileio, only: write_energy_convergence
+   use converger_data, only: told,etold,rho_diff,diis_error,nmax,conver_method,rho_LS
+   implicit none
+   integer, intent(in) :: iter
+   LIODBLE, intent(in) :: energy,previous,elapsed
+   logical, intent(in) :: converged
+   integer, save :: serial=0
+   character(12), save :: mode
+   character(12) :: delta,comm,density
+   character(*), parameter :: rule=repeat('-',85)
+
+   if (verbose < 2) return
+   if (iter==1) then
+      serial=serial+1
+      call get_environment_variable('LIO_SCF_OUTPUT',mode)
+      if (style) mode='legacy'
+   endif
+   if (mode=='legacy') then
+      call write_energy_convergence(iter,energy,rho_diff,told,abs(energy-previous),etold)
+      flush(output_unit)
+      return
+   endif
+   if (iter==1) then
+      write(*,'(/,a,i0,a,es9.2,a,es9.2,a)') '  SCF #',serial,'    Targets: dRho < ',told,'    |dE| < ',etold,' Eh'
+      write(*,'(2x,a)') rule
+      write(*,'(2x,a12,1x,a,1x,a21,3(1x,a12),1x,a10)') 'Cycle','|','Energy (Eh)','dE (Eh)','dRho','DIIS error','Time (s)'
+      write(*,'(2x,a)') rule
+   endif
+   delta='          --'
+   comm=delta
+   write(density,'(es12.4)') rho_diff
+   if (iter>1) write(delta,'(es12.4)') energy-previous
+   if (conver_method/=1.and.rho_LS<=1) write(comm,'(es12.4)') diis_error
+   write(*,'(2x,a,i5,a,f21.11,3(1x,a12),1x,f10.4)') 'Step = ',iter,' | ',energy,delta,density,comm,elapsed
+   if (converged.or.iter>=nmax) then
+      write(*,'(2x,a)') rule
+      if (converged) then
+         write(*,'(a,a,a,i0,a)') '  SCF converged (',trim(merge('direct ','relaxed',rho_diff<told)),') in ',iter,' cycles'
+      else
+         write(*,'(a,i0,a)') '  SCF not converged (cycle limit: ',iter,')'
+      endif
+   endif
+   flush(output_unit)
+end subroutine scf_progress

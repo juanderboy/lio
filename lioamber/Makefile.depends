@@ -627,7 +627,7 @@ shell_f90 := shell_model.o shell_solver.o shell_gradient.o spherical_cpu.o
 $(addprefix $(OBJPATH)/,$(shell_f90)): $(MAKEFILES) | $(OBJPATH)
 	$(FC) -fPIC -O3 -fopenmp -fexternal-blas -fimplicit-none -I$(OBJPATH) -J$(OBJPATH) -c $(filter %.f90,$^) -o $@
 $(OBJPATH)/shell_grid.o: $(shell_dir)/grid.cpp ../g2g/shell_screen.h ../g2g/cpu/cpu_kernels.h ../g2g/lebedev_590.h | $(OBJPATH)
-	$(CXX) -fPIC -O2 -std=c++14 -I../g2g -DFULL_DOUBLE=1 -DGPU_KERNELS=0 -c $< -o $@
+	$(CXX) -fopenmp -fPIC -O2 -std=c++14 -I../g2g -DFULL_DOUBLE=1 -DGPU_KERNELS=0 -c $< -o $@
 $(OBJPATH)/shell_pbe.o: $(shell_dir)/pbe.cpp $(wildcard ../g2g/pointxc/*.h) | $(OBJPATH)
 	$(CXX) -fPIC -O2 -std=c++14 -I../g2g -DFULL_DOUBLE=1 -DGPU_KERNELS=0 -c $< -o $@
 $(addprefix $(OBJPATH)/,SCF_exter.o init_lio.o dft_get_qm_forces.o dft_get_mm_forces.o lio_finalize.o): $(OBJPATH)/spherical_cpu.o

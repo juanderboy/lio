@@ -16,7 +16,7 @@ module spherical_cpu
    use typedef_operator, only: operator
    use typedef_cumat, only: cumat_r
    use converger_subs, only: converger_init,converger_setup,scf_update_spin,converger_finalise, &
-                              scf_accept_density,scf_next_iteration
+                              scf_accept_density,scf_next_iteration,scf_progress
    use packed_storage_interface, only: sprepack,spunpack_rho
    use initial_guess_data, only: initial_guess
    use initial_guess_subs, only: initial_guess_1e,initial_guess_gwh
@@ -32,7 +32,7 @@ module spherical_cpu
    type(molecular_shells), save :: model
    integer, save :: occ(2),n,m
    logical, save :: amber=.false.,first_output=.true.
-   real(dp), allocatable, save :: grad(:,:)
+   real(dp), allocatable, save :: grad(:,:),last_qm(:,:)
    ! The spherical driver owns one solve. Profile output is serialized.
    logical :: profiling=.false.
    integer :: profile_unit,profile_frame=0,tile_threads=1
@@ -158,6 +158,7 @@ contains
       print *, "Spherical CPU PBE: orbitals, auxiliaries, alpha, beta",n,m,occ
       if (n>46340) error stop "packed index overflow"
       if (8.d0*m*m>1024.d0**3) error stop "spherical auxiliary metric exceeds 1 GiB"
+      if (allocated(last_qm)) deallocate(last_qm)
       call scf_extrap_reset()
    end subroutine
 
@@ -186,6 +187,7 @@ contains
       if (allocated(Em)) deallocate(Em)
       if (allocated(Rm)) deallocate(Rm)
       model=molecular_shells()
+      if (allocated(last_qm)) deallocate(last_qm)
       call scf_extrap_reset()
       amber=.false.
       spherical=.false.
@@ -417,7 +419,8 @@ contains
       real(dp), allocatable :: lowdin(:,:),vectors(:,:)
       real(dp), allocatable :: old_density(:),alpha(:),beta(:),hvec(:)
       logical :: converged,switched,keep_grid,used_pseudo,seeded
-      logical :: trace_scf
+      logical :: trace_scf,repeated
+      integer :: used_order
       character(8) :: trace_flag,reason
       real(dp) :: gaps(2),started,de,elapsed
       real(dp) :: electrons(2),sz,s2
@@ -442,6 +445,7 @@ contains
       allocate(alpha(np),beta(np))
       call profile_stage(0,"orthogonalization")
       seeded=.false.
+      repeated=.false.
       if (allocated(vectors)) then
          lowdin=matmul(x,transpose(vectors))
          if (restart/="") then
@@ -450,7 +454,10 @@ contains
             if (open) old_density=alpha+beta
             seeded=.true.
          else if (predict) then
-            call scf_extrap_predict(n,np,old_density,alpha,beta,open,r(:natom,:),natom,lowdin,seeded)
+            if (allocated(last_qm)) repeated=all(last_qm==r(:natom,:))
+            call scf_extrap_predict(n,np,old_density,alpha,beta,open,r(:natom,:),natom,lowdin,seeded,repeated,used_order)
+            if (seeded) print '(a,i0,a)',"Spherical ASPC order=",used_order, &
+               trim(merge(" (repeated QM geometry)","                       ",repeated))
          endif
       endif
       nb=min(4096,size(weights))
@@ -560,6 +567,7 @@ contains
          elapsed=omp_get_wtime()-started
          call profile_stage(iter,"accept_density")
          call profile_stage(iter,"cycle_total",duration=elapsed)
+         call scf_progress(iter,energy,previous,elapsed,converged)
          if (trace_scf) then
             de=merge(abs(energy-previous),-1._dp,iter>1)
             s2=0
@@ -577,15 +585,22 @@ contains
          gap=next_gap
       enddo
       call profile_stage(iter,"loop_exit")
-      if (profiling) close(profile_unit)
       call converger_finalise()
       call xm%destroy()
       call ym%destroy()
       if (.not.converged) error stop "spherical SCF did not converge"
       if (writeforces.or.amber) then
          if (any(maxval(abs(metric),dim=1)==0)) error stop "spherical gradient requires full metric rank"
-         call spherical_gradient(orb,aux,tiles,xyz,iz,charges,p,h,j,vx,fit,cache%limits(2),points,weights,owner,raw,grad)
+         block
+            real(dp) :: times(3)
+            call spherical_gradient(orb,aux,tiles,xyz,iz,charges,p,h,j,vx,fit,cache%limits(2), &
+                                    points,weights,owner,raw,grad,tile_threads,times)
+            call profile_stage(iter,"gradient.pairs",duration=times(1))
+            call profile_stage(iter,"gradient.metric",duration=times(2))
+            call profile_stage(iter,"gradient.xc",duration=times(3))
+         end block
       endif
+      if (profiling) close(profile_unit)
       electrons=sum(dens(1)%data_AO*s)/factor
       s2=0
       if (open) then
@@ -613,7 +628,10 @@ contains
          if (open) old_density=alpha+beta
          lowdin=matmul(s,lowdin)
          if (save_path/="") call checkpoint(save_path,basis,n,occ,lowdin,alpha,beta,.false.)
-         if (predict) call scf_extrap_store(n,np,old_density,alpha,beta,open,r(:natom,:),natom,lowdin)
+         if (predict) then
+            call scf_extrap_store(n,np,old_density,alpha,beta,open,r(:natom,:),natom,lowdin,repeated)
+            last_qm=r(:natom,:)
+         endif
       endif
       print '(a,f24.12)',"Spherical PBE energy (Eh) ",energy
    contains

@@ -48,7 +48,7 @@ subroutine SCF(E, fock_aop, rho_aop, fock_bop, rho_bop)
                              C_on_occ
    use converger_subs, only: converger_init, scf_update_spin, converger_setup, &
                              scf_accept_density, rho_ls_init, do_rho_ls,         &
-                             rho_ls_switch, scf_next_iteration
+                             rho_ls_switch, scf_next_iteration,scf_progress
    use typedef_operator, only: operator
    use typedef_cumat   , only: cumat_r
    use trans_Data    , only: gaussian_convert, rho_exc, translation
@@ -919,10 +919,11 @@ subroutine SCF(E, fock_aop, rho_aop, fock_bop, rho_bop)
          endif
          deallocate ( xnano )
       endif
+      call scf_progress(niter,E,Evieja,omp_get_wtime()-t_iter0,converged)
       Evieja = E
       call g2g_timer_sum_pause('Rho update & check')
 
-      if (verbose >= 2) then
+      if (verbose >= 4) then
          t_moc_w = omp_get_wtime() - t_iter0 - t_fock_w - t_build_w &
                                    - t_accel_w - t_diag_w
          write(*,'(A,I3,5(A,F7.1),A,F7.1,A)') &

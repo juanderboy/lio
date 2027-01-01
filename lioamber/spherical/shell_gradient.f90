@@ -8,7 +8,7 @@ module shell_gradient
    use coulomb_fit, only: metric_block
    use basis_subs, only: normalized_contractions,cartesian_powers,cartesian_to_spherical
    use hermite_integrals, only: hermite,coulomb_derivatives
-   use omp_lib, only: omp_get_wtime
+   use omp_lib, only: omp_get_wtime,omp_in_parallel
    implicit none
    private
    public :: spherical_gradient
@@ -217,13 +217,17 @@ contains
       enddo
    end subroutine
 
-   subroutine spherical_gradient(orb,aux,tiles,xyz,z,charges,p,h,j,vx,fit,cut,points,weights,owner,raw,grad)
+   subroutine spherical_gradient(orb,aux,tiles,xyz,z,charges,p,h,j,vx,fit,cut,points,weights,owner,raw,grad,workers,timing)
+      integer, optional, intent(in) :: workers
+      real(dp), optional, intent(out) :: timing(3)
+      integer :: nt
       type(shell), intent(in) :: orb(:),aux(:)
       type(xc_tile), allocatable, intent(in) :: tiles(:)
       type(shell), allocatable :: local(:)
       real(dp), allocatable :: local_p(:,:,:)
       real(dp), intent(in) :: charges(:)
       integer, intent(in) :: z(:),owner(:)
+      real(dp) :: tile_grad(3,size(z))
       real(dp), intent(in) :: xyz(:,:),p(:,:,:),h(:,:),j(:,:),vx(:,:,:),fit(:),cut,points(:,:),weights(:),raw(:)
       real(dp), intent(out) :: grad(:,:)
       real(dp), allocatable :: density(:,:),w(:,:),pair(:,:,:),two(:,:)
@@ -292,23 +296,37 @@ contains
       if (trace=="1") print '(a,2f12.3)',"Gradient pairs / metric seconds ",after_pairs-started,after_metric-after_pairs
       call becke_geometry(xyz,z,geometry)
       if (allocated(tiles)) then
+         nt=1
+         if (present(workers)) nt=max(1,workers)
+         ! Each tile touches only QM centers. Merge in grid order.
+         !$omp parallel do if(nt>1) num_threads(nt) schedule(dynamic,1) ordered private(local,local_p,i,b,tile_grad)
          do k=1,size(tiles)
+            tile_grad=0
             associate(t=>tiles(k))
                if (size(t%ao)==0) cycle
                call local_shells(orb,t,local)
                local_p=p(t%ao,t%ao,:)
                do i=t%lo,t%hi,512
                   b=min(i+511,t%hi)
-                  call xc_gradient(local,xyz,geometry,local_p,points(:,i:b),weights(i:b),owner(i:b),raw(i:b),grad)
+                  if (nt>1) then
+                     call xc_gradient(local,xyz,geometry,local_p,points(:,i:b),weights(i:b),owner(i:b),raw(i:b),tile_grad)
+                  else
+                     call xc_gradient(local,xyz,geometry,local_p,points(:,i:b),weights(i:b),owner(i:b),raw(i:b),grad)
+                  endif
                enddo
             end associate
+            !$omp ordered
+            if (nt>1) grad(:,:size(z))=grad(:,:size(z))+tile_grad
+            !$omp end ordered
          enddo
+         !$omp end parallel do
       else
          do i=1,size(weights),512
             b=min(i+511,size(weights))
             call xc_gradient(orb,xyz,geometry,p,points(:,i:b),weights(i:b),owner(i:b),raw(i:b),grad)
          enddo
       endif
+      if (present(timing)) timing=[after_pairs-started,after_metric-after_pairs,omp_get_wtime()-after_metric]
       if (trace=="1") print '(a,f12.3)',"Gradient XC seconds ",omp_get_wtime()-after_metric
       if (.not.all(ieee_is_finite(grad))) error stop "nonfinite spherical gradient"
    end subroutine
@@ -361,7 +379,7 @@ contains
       enddo
       ! Only QM atoms enter the partition. Keep the MM array out of the reduction.
       allocate(weight_grad(3,size(geometry,1)),source=0._dp)
-      !$omp parallel do schedule(static) reduction(+:weight_grad) if(n*size(geometry)>50000)
+      !$omp parallel do schedule(static) reduction(+:weight_grad) if(.not.omp_in_parallel().and.n*size(geometry)>50000)
       do i=1,n
          call weight_gradient(xyz,geometry,points(:,i),owner(i),raw(i)*local(i),weight_grad)
       enddo

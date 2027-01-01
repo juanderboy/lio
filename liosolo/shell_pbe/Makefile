@@ -13,4 +13,4 @@ pbe.o: $(SHELL_DIR)/pbe.cpp $(wildcard $(ROOT)/g2g/pointxc/*.h)
 	$(CXX) -O2 -std=c++14 -I$(ROOT)/g2g -DFULL_DOUBLE=1 -DGPU_KERNELS=0 -c $< -o $@
 
 grid.o: $(SHELL_DIR)/grid.cpp $(ROOT)/g2g/shell_screen.h $(ROOT)/g2g/cpu/cpu_kernels.h $(ROOT)/g2g/lebedev_590.h
-	$(CXX) -O2 -std=c++14 -I$(ROOT)/g2g -c $< -o $@
+	$(CXX) -fopenmp -O2 -std=c++14 -I$(ROOT)/g2g -c $< -o $@

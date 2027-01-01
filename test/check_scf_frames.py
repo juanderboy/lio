@@ -13,7 +13,7 @@ solo = Path(os.environ["LIOHOME"]) / "liosolo/liosolo"
 
 def run(folder, xyz, options, spherical=True, fail=False):
     (folder / "geom.xyz").write_text(xyz)
-    (folder / "lio.in").write_text(f"&lio igrid=3,igrid2=3,{options} /\n&lionml ndyn_steps=0,edyn_steps=0 /\n")
+    (folder / "lio.in").write_text(f"&lio igrid=3,igrid2=3,told=1.d-6,etold=1.d-6,{options} /\n&lionml ndyn_steps=0,edyn_steps=0 /\n")
     args = ["-spherical", "-b", "basis"] if spherical else ["-v"]
     proc = subprocess.run([solo, "-i", "lio.in", "-c", "geom.xyz", *args],
                           cwd=folder, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -34,13 +34,16 @@ def limits(folder):
     for spherical in (False, True):
         opts = 'natom=3,open=.false.,nunp=0,charge=0'
         if not spherical:
-            opts += ',gpu_level=4,told=1.d-6,etold=1.d-6,int_basis=t,basis_set="TZVP"'
+            opts += ',gpu_level=4,int_basis=t,basis_set="TZVP"'
         n = steps(run(folder, WATER, opts, spherical))
         assert n > 3
         for limit in (n-1, n, n+1):
             out = run(folder, WATER, f"{opts},nmax={limit}", spherical, spherical and limit<n)
             ok = bool(energies(out)) if spherical else "Convergence achieved" in out
             assert steps(out) == min(n, limit) and ok == (limit >= n), out[-1200:]
+            assert "SCF #1" in out and "dE (Eh)" in out and "Time (s)" in out
+            assert ("SCF converged (" if ok else "SCF not converged (cycle limit:") in out
+            assert re.search(r"Step = +1 +[|] +[-0-9.]+ +-- ", out)
             if not ok:
                 assert ("spherical SCF did not converge" if spherical else "No convergence achieved") in out
         print("spherical" if spherical else "Cartesian", "limit checks passed", n, flush=True)
@@ -63,6 +66,14 @@ def frames(folder, spin):
     counts = [steps(x) for x in out.split("Spherical frame ")[1:]]
     print("spin", spin, "max delta", delta, "cold", list(map(steps, independent)), "ASPC", counts, flush=True)
     assert delta < 1e-6 and sum(counts) < sum(map(steps, independent))
+    # A,A,B,C,D,E,E,F checks repetition at startup and after ring wrap.
+    sequence = [0, 0, 1, 2, 3, 4, 4, 5]
+    repeated = run(folder, "".join(xyz[i] for i in sequence), opts+",shell_frames=8")
+    assert repeated.count("Spherical cold start initial_guess=3") == 1
+    assert re.findall(r"ASPC order=(\d+)", repeated) == list("1123414")
+    assert repeated.count("(repeated QM geometry)") == 2
+    assert max(abs(a-values[i]) for a,i in zip(energies(repeated), sequence, strict=True)) < 1e-6
+    print("repeated", spin, [steps(x) for x in repeated.split("Spherical frame ")[1:]], flush=True)
     failed = folder / f"failed{spin}"
     run(folder, xyz[0], opts+f',nmax=2,shell_save="{failed.name}"', fail=True)
     assert not failed.exists()

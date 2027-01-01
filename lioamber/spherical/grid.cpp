@@ -31,6 +31,7 @@ extern "C" void shell_grid3(int n, const int* z, const double* xyz,
     }
   }
   int k = 0;
+  std::vector<int> homes;
   for (int i = 0; i < n; ++i) {
     const int shells = 2 * nr[z[i]];
     const double dt = std::acos(-1.) / (shells + 1);
@@ -55,9 +56,9 @@ extern "C" void shell_grid3(int n, const int* z, const double* xyz,
         if (ns && (!group || group->centers.empty())) continue;
         const auto& local = ns ? group->centers : ids;
         const bool home = !ns || std::binary_search(local.begin(), local.end(), i);
-        double becke = G2G::cpu_becke_weight_for_point(
+        double becke = ns ? G2G::cpu_becke_weight_for_point(
             px, py, pz, i, local.data(), local.size(), x.data(), y.data(), zz.data(),
-            radius.data(), distances.data(), n, home);
+            radius.data(), distances.data(), n, home) : 1.;
         double weight = wr * (size == 590 ? G2G::kLebedev590[j][3] : w[j]) * becke;
         if (weight == 0.) continue;
         if (k >= capacity) {
@@ -70,9 +71,30 @@ extern "C" void shell_grid3(int n, const int* z, const double* xyz,
         points[3 * k + 2] = pz;
         if (owner) owner[k] = i + 1;
         if (raw) raw[k] = wr * (size == 590 ? G2G::kLebedev590[j][3] : w[j]);
+        if (!ns) homes.push_back(i);
         weights[k++] = weight;
       }
     }
+  }
+  // Screened groups use mutable selection state. Only distribute full-grid points.
+  if (!ns) {
+#pragma omp parallel for schedule(static) if(n > 4)
+    for (int h = 0; h < k; ++h)
+      weights[h] *= G2G::cpu_becke_weight_for_point(
+          points[3*h], points[3*h+1], points[3*h+2], homes[h], ids.data(), n,
+          x.data(), y.data(), zz.data(), radius.data(), distances.data(), n, true);
+    int kept = 0;
+    for (int h = 0; h < k; ++h) {
+      if (weights[h] == 0.) continue;
+      if (kept != h) {
+        std::copy_n(points + 3*h, 3, points + 3*kept);
+        weights[kept] = weights[h];
+        if (owner) owner[kept] = owner[h];
+        if (raw) raw[kept] = raw[h];
+      }
+      ++kept;
+    }
+    k = kept;
   }
   *count = k;
 }

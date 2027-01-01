@@ -7,7 +7,11 @@ module coulomb_fit
    use hermite_integrals, only: hermite, coulomb_derivatives
    implicit none
    private
-   public :: metric_block, three_center_block
+   public :: metric_block, three_center_block, prepare_fit_shell, contract_fit
+   type, public :: fit_shell
+      real(dp), allocatable :: coef(:,:),map(:,:),exponents(:)
+      integer, allocatable :: powers(:,:)
+   end type
    real(dp), parameter :: pi = acos(-1.0_dp)
 contains
 
@@ -62,40 +66,57 @@ pure subroutine evaluate(left,aux,a,c,spherical,block,status,right,b,window,axis
    real(dp), allocatable, intent(out) :: block(:,:,:)
    integer, optional, intent(in) :: axis
    integer, intent(out) :: status
-   real(dp), allocatable :: ca(:,:),cb(:,:),cc(:,:),beta(:),ta(:,:),tb(:,:),tc(:,:)
-   real(dp), allocatable :: raw(:,:,:),pair(:,:,:),mapped(:,:,:)
-   integer, allocatable :: pa(:,:),pb(:,:),pc(:,:)
-   real(dp) :: center_b(3),weight,rexp
-   integer, allocatable :: raised(:,:),lowered(:,:)
-   real(dp), allocatable :: low(:,:,:)
-   integer :: h,lb,na,nb,nc,i,j,k,u,v,w,x,y,z
-
-   status = 1
-   if (.not. all(ieee_is_finite(a)) .or. .not. all(ieee_is_finite(c))) return
+   type(fit_shell) :: x,y,z
+   real(dp) :: center_b(3)
+   status=1
    if (present(right)) then
-      if (.not. present(b)) return
-      if (.not. all(ieee_is_finite(b))) return
-      call normalized_contractions(right,cb,status)
-      if (status /= 0) return
-      center_b = b
-      lb = right%l
-      beta = right%exponents
+      if (.not.present(b)) return
+      center_b=b
+      call prepare_fit_shell(right,spherical,y,status)
+      if (status/=0) return
    else
-      center_b = a
-      lb = 0
-      beta = [0.0_dp]
-      allocate(cb(1,1),source=1.0_dp)
+      center_b=a
+      y%exponents=[0._dp]
+      allocate(y%coef(1,1),source=1._dp)
+      y%powers=cartesian_powers(0)
+      y%map=component_map(0,spherical)
    endif
-   call normalized_contractions(left,ca,status)
-   if (status /= 0) return
-   call normalized_contractions(aux,cc,status)
-   if (status /= 0) return
-   pa = cartesian_powers(left%l)
-   pb = cartesian_powers(lb)
-   pc = cartesian_powers(aux%l)
-   ta = component_map(left%l,spherical)
-   tb = component_map(lb,spherical)
-   tc = component_map(aux%l,spherical)
+   call prepare_fit_shell(left,spherical,x,status)
+   if (status/=0) return
+   call prepare_fit_shell(aux,spherical,z,status)
+   if (status/=0) return
+   call contract_fit(x,y,z,a,center_b,c,block,status,window,axis)
+end subroutine
+
+! The packed builder reuses these immutable shell data across all triples.
+pure subroutine prepare_fit_shell(basis,spherical,data,status)
+   type(contracted_shell), intent(in) :: basis
+   logical, intent(in) :: spherical
+   type(fit_shell), intent(out) :: data
+   integer, intent(out) :: status
+   call normalized_contractions(basis,data%coef,status)
+   if (status/=0) return
+   data%exponents=basis%exponents
+   data%powers=cartesian_powers(basis%l)
+   data%map=component_map(basis%l,spherical)
+end subroutine
+
+pure subroutine contract_fit(left,right,aux,a,center_b,c,block,status,window,axis)
+   type(fit_shell), intent(in) :: left,right,aux
+   real(dp), intent(in) :: a(3),center_b(3),c(3)
+   real(dp), optional, intent(in) :: window(2)
+   integer, optional, intent(in) :: axis
+   integer, intent(out) :: status
+   real(dp), allocatable, intent(out) :: block(:,:,:)
+   real(dp), allocatable :: raw(:,:,:),pair(:,:,:),mapped(:,:,:),low(:,:,:)
+   real(dp) :: weight,rexp
+   integer, allocatable :: raised(:,:),lowered(:,:)
+   integer :: h,na,nb,nc,i,j,k,u,v,w,x,y,z
+   status=1
+   if (.not.all(ieee_is_finite([a,center_b,c]))) return
+   status=0
+   associate(ca=>left%coef,cb=>right%coef,cc=>aux%coef,beta=>right%exponents, &
+             pa=>left%powers,pb=>right%powers,pc=>aux%powers,ta=>left%map,tb=>right%map,tc=>aux%map)
    na = size(ta,2)
    nb = size(tb,2)
    nc = size(tc,2)
@@ -154,6 +175,7 @@ pure subroutine evaluate(left,aux,a,c,spherical,block,status,right,b,window,axis
       deallocate(block)
       status = 1
    endif
+   end associate
 end subroutine
 
 pure subroutine primitive(a,b,c,alpha,beta,gamma,pa,pb,pc,raw)
