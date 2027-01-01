@@ -14,6 +14,7 @@ subroutine read_options(inputFile, extern_stat)
     use lj_switch     , only: ljs_input_read
     use field_subs    , only: read_fields
     use garcha_mod    , only: energy_all_iterations, open
+    use lionml_data, only: spherical
     use lionml_subs   , only: lionml_read, lionml_write
     use properties_data, only: becke
     use properties    , only: properties_region_read
@@ -30,6 +31,17 @@ subroutine read_options(inputFile, extern_stat)
     if(fileExists) then
        open(unit = 100, file = inputFile, iostat = ios)
        call lionml_read(100, intern_stat)
+#ifndef SPHERICAL_CPU
+       if (spherical) error stop "Rebuild LIO with cpu=1 cuda=0 precision=1 spherical=1"
+#else
+       if (spherical) then
+          ! The spherical driver validates the supported subset before setup.
+          close(100)
+          extern_stat=intern_stat
+          if (intern_stat>0) error stop "invalid spherical namelist"
+          return
+       endif
+#endif
        call cdft_input_read(100)
        call ljs_input_read(100)
        call properties_region_read(100)

@@ -12,6 +12,7 @@ program liosolo
 
 #ifdef SPHERICAL_CPU
     use spherical_cpu, only: spherical_energy
+    use lionml_data, only: use_shells=>spherical
 #endif
     implicit none
     logical :: spherical,external_basis,named_basis,bad_path
@@ -49,7 +50,8 @@ program liosolo
                 if (ierr/=0) bad_path=.true.
             case("-fs")
                 named_basis=.true.
-                call get_command_argument(i+1,fitting_set)
+                call get_command_argument(i+1,fitting_set,status=ierr)
+                if (ierr/=0) bad_path=.true.
             case("-c")
                 call get_command_argument(i+1,inpcoords,status=ierr)
                 if (ierr/=0) bad_path=.true.
@@ -68,8 +70,9 @@ program liosolo
     if (spherical) then
 #ifdef SPHERICAL_CPU
         if (bad_path.or.len_trim(inpfile)==0.or.len_trim(inpcoords)==0) error stop "missing or truncated spherical path"
-        if (.not.external_basis.or.named_basis) error stop "Use -b with an external spherical basis"
-        call spherical_energy(inpfile,inpcoords,basis_set)
+        if (external_basis.eqv.named_basis) error stop "Use either -b or -bs/-fs"
+        use_shells=.true.
+        call spherical_energy(inpfile,inpcoords)
         stop
 #else
         error stop "Rebuild LIOsolo with cpu=1 cuda=0 precision=1 spherical=1"
@@ -90,6 +93,13 @@ program liosolo
         case default
     end select
 
+#ifdef SPHERICAL_CPU
+    if (use_shells) then
+        if (bad_path.or.(external_basis.and.named_basis)) error stop "invalid spherical basis or path"
+        call spherical_energy(inpfile,inpcoords)
+        stop
+    endif
+#endif
     call read_coords(inpcoords)
 
     ! Initializes LIO. The last argument indicates LIO is being used alone.

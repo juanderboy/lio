@@ -6,7 +6,44 @@ density-fitting libraries, and the internal open-spin PBE derivatives for both
 singlets and open shells. The native solver builds its own Fock matrices,
 diagonalizes them and applies commutator DIIS. The optional LIOsolo integration below uses the production
 converger and supports analytic energy gradients on the full native grid.
-Sander, ECPs, CUDA and nuclear dynamics remain outside this implementation.
+The reference executable is separate. LIOsolo and Sander share the spherical
+SCF and gradient implementation in liblio-g2g. ECPs and CUDA are unsupported.
+
+## Shared CPU library
+
+Run `bash install.sh --cpu --spherical --prefix "$HOME/lio_shells"` with a new
+prefix, then `source "$HOME/lio_shells/activate.sh"`. Use a Sander executable
+linked to this build. The installer also accepts its usual `--amber` option.
+From the repository root, with PySCF installed, generate a combined orbital
+and def2-universal-jfit file in the run directory. For example, run
+`python3 tools/def2_basis.py H C N O S Fe --tzvp Fe -o heme.bas`.
+This selects def2-SVP except on Fe. Use `--basis def2-tzvp` for all elements.
+The generator accepts H through Kr and requires a new output file.
+
+For Sander, select LIO in the QM/MM input, keep the usual empty `&lio &end`
+group there and put the following in a separate lio.in in the run directory.
+For example, for a closed-shell system using the file above, use
+
+```text
+&lio
+ spherical=t, int_basis=f, basis_set='heme.bas',
+ igrid=3, igrid2=3, nmax=150, ndiis=15, writeforces=f
+/
+```
+
+Sander supplies the QM atoms, charge, coordinates and current MM sites.
+Set open and nunp for an open shell. Leave shell_frames at one and omit
+shell_save. The library returns gradients even with writeforces=f. Setting
+it true also writes energy derivatives in Eh/bohr, QM first, then MM.
+The Amber dipole output is a zero placeholder. Do not use it as an observable.
+Short Sander tests cover interface behavior only.
+
+For LIOsolo add natom and charge to that input and run
+`"$LIOHOME/liosolo/liosolo" -i lio.in -c geom.xyz`. Alternatively use
+int_basis=t with compatible installed basis_set and fitting_set tables
+(or -bs and -fs with -spherical). Checkpoints require a combined external file.
+Run `python3 test/check_spherical_amber.py` with NumPy and PySCF to compare
+three Amber library calls per spin state against LIOsolo with changing MM lists.
 
 ## Opt-in spherical LIOsolo single points
 
@@ -45,7 +82,7 @@ For neutral sextet FeOH, an example lio.in is
 Use atomic numbers and Cartesian coordinates in angstrom. Only PBE
 (iexch=9), grid 3/3, all-electron molecules and zero dynamics
 steps are supported. The optional
-&lionml group accepts ndyn_steps=0 and edyn_steps=0. Omit -spherical
+&lionml group accepts ndyn_steps=0 and edyn_steps=0. Omit -spherical and leave spherical false
 to run the standard driver. The spherical route uses its own restricted
 namelist and SCF loop. It shares the one-electron guess, MEMO contractions,
 DIIS, operator diagonalization, density construction and convergence check

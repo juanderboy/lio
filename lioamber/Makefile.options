@@ -322,3 +322,7 @@ $(tmplist:%.o=$(OBJPATH)/%.o) : private_flag := -O3 $(OPTIM0I)
 FFLAGS += $(private_flag)
 
 ################################################################################
+
+ifeq ($(spherical),1)
+  DEFINE += -DSPHERICAL_CPU
+endif

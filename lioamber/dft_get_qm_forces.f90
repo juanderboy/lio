@@ -2,6 +2,10 @@
 !%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%!
 ! Calculates the forces in the QM region.
 subroutine dft_get_qm_forces(dxyzqm)
+#ifdef SPHERICAL_CPU
+   use lionml_data, only: spherical
+   use spherical_cpu, only: get_gradient
+#endif
    use lio_interface, only: get_restrain_forces
    use garcha_mod , only: natom, ntatom, nsol, r, d, Iz, first_step,   &
                           number_restr, doing_ehrenfest, &
@@ -29,6 +33,12 @@ subroutine dft_get_qm_forces(dxyzqm)
 
    LIODBLE   :: f_r ! For restraints
    
+#ifdef SPHERICAL_CPU
+   if (spherical) then
+      call get_gradient(dxyzqm,0)
+      return
+   endif
+#endif
    call g2g_timer_sum_start('Forces')
    allocate(ff1G(natom,3), ffSG(natom,3), ff3G(natom,3), ffECPG(natom,3), ffvdw(natom,3))
    allocate(ffx(natom,3))

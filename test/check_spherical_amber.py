@@ -1,0 +1,97 @@
+"""Exercise LIO's public Amber calls without requiring an Amber installation."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+import numpy as np
+from check_shell_pbe import AUX, block
+
+HOME = Path(os.environ["LIOHOME"]).resolve()
+LIB = HOME/"lioamber"
+DRIVER = """
+program amber_frames
+   use lio_interface, only: scf_in,dft_get_qm_forces,dft_get_mm_forces,lio_finalize
+   implicit none
+   character(20) :: input
+   integer :: n,i,k
+   real(8) :: qm(3,3),mm(4,2),energy,dip(3),g(3,3),gm(3,2)
+   logical :: excited,lj
+   input="lio.in"
+   call init_lio_amber_new(3,[8,1,1],2,0,0.001d0,input,excited,lj)
+   if (excited.or.lj) error stop "unexpected Amber mode"
+   open(41,file="result")
+   do k=1,3
+      read(*,*) n
+      read(*,*) qm
+      if (n>0) read(*,*) mm(:,:n)
+      call scf_in(energy,qm,mm,n,dip)
+      call dft_get_qm_forces(g)
+      call dft_get_mm_forces(gm,g)
+      write(41,*) energy
+      do i=1,3
+         write(41,*) g(:,i)
+      enddo
+      do i=1,n
+         write(41,*) gm(:,i)
+      enddo
+   enddo
+   close(41)
+   call lio_finalize()
+end program
+"""
+
+
+def check(folder, unpaired):
+    (folder/"probe.f90").write_text(DRIVER)
+    subprocess.run(["gfortran", "-I"+str(LIB/"obj"), "probe.f90", "-L"+str(LIB),
+                    "-llio-g2g", "-o", "probe"], cwd=folder, check=True)
+    orb = "".join("gaussian\n"+block(i,"def2-tzvp") for i in (1,8))
+    aux = "".join("gaussian\n"+block(i,AUX) for i in (1,8))
+    basis = "".join("gaussian\n"+block(i,"def2-tzvp")+block(i,AUX) for i in (1,8))
+    (folder/"water.bas").write_text(basis+"endbasis\n")
+    opts = "spherical=t,int_basis=f,basis_set='water.bas',igrid=3,igrid2=3,ndiis=15"
+    spin = f"open=t,nunp={unpaired}," if unpaired else ""
+    opts = spin + opts
+    inp = folder/"lio.in"
+    inp.write_text(f"&lio {opts} /\n")
+    sites = [[2.4,.3,.2,.45],[.1,-2.1,.4,-.32]]
+    frames = []
+    stream = []
+    for k,n in enumerate([2,0,1]):
+        xyz = [[0,0,0],[0,-.757,.587],[0,.757,.587+.001*k]]
+        frames.append((xyz,sites[:n]))
+        stream.append(str(n))
+        stream.extend(" ".join(map(str,row)) for row in xyz+sites[:n])
+    subprocess.run(["./probe"], cwd=folder, input="\n".join(stream)+"\n",text=True,check=True)
+    results = iter((folder/"result").read_text().splitlines())
+    solo = [HOME/"liosolo/liosolo","-i","lio.in","-c","geom.xyz"]
+    for k,(xyz,mm) in enumerate(frames):
+        coords = [[i,*r] for i,r in zip([8,1,1],xyz)]+[[q,x,y,z] for x,y,z,q in mm]
+        (folder/"geom.xyz").write_text("".join(" ".join(map(str,row))+"\n" for row in coords))
+        inp.write_text(f"&lio {opts},natom=3,nsol={len(mm)},writeforces=t /\n")
+        out = subprocess.check_output(solo,cwd=folder,text=True)
+        energy = float(out.split("Spherical PBE energy (Eh)")[1].split()[0])
+        grad = np.loadtxt(folder/"forces")[:,1:]
+        e = float(next(results))
+        g = np.array([list(map(float,next(results).split())) for _ in coords])
+        print("frame",k,"MM",len(mm),"delta E",abs(e-energy),"max delta gradient",abs(g-grad).max())
+        np.testing.assert_allclose(e,energy,rtol=0,atol=1e-7)
+        np.testing.assert_allclose(g,grad,rtol=0,atol=2e-6)
+        if k==0:
+            root = folder/"dat/basis"
+            (root/"fitting").mkdir(parents=True)
+            (root/"orb").write_text(orb+"endbasis\n")
+            (root/"fitting/fit").write_text(aux+"endbasis\n")
+            inp.write_text(f"&lio {spin}natom=3,nsol=2,writeforces=t /\n")
+            named = subprocess.check_output(solo+["-spherical","-bs","orb","-fs","fit"],
+                                            env=dict(os.environ,LIOHOME=str(folder)),cwd=folder,text=True)
+            np.testing.assert_allclose(float(named.split("Spherical PBE energy (Eh)")[1].split()[0]),
+                                       energy,rtol=0,atol=1e-9)
+            np.testing.assert_allclose(np.loadtxt(folder/"forces")[:,1:],grad,rtol=0,atol=1e-8)
+
+
+if __name__ == "__main__":
+    for unpaired in (0, 2):
+        with tempfile.TemporaryDirectory() as tmp:
+            check(Path(tmp), unpaired)

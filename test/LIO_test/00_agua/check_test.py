@@ -13,6 +13,8 @@ failed |= bool(energy.Check())
 failed |= bool(fukui.Check())
 failed |= bool(mulliken.Check())
 failed |= bool(forces.Check())
-failed |= bool(dipole.Check())
+# Cartesian CPU double baseline from af0751ac, with the original tolerance.
+reference = "dipole_moment.cpu_double.ok" if "--cpu-double" in sys.argv else None
+failed |= bool(dipole.Check(reference=reference))
 
 sys.exit(1 if failed else 0)

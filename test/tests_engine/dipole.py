@@ -36,7 +36,7 @@ def error(dip,dip_ok):
 
    return scr
 
-def Check(*opt):
+def Check(*opt, reference=None):
    option = "".join(opt)
 
    # Ouput
@@ -63,7 +63,7 @@ def Check(*opt):
       return -1
 
    # Ideal Ouput
-   file_ok = file_in + ".ok"
+   file_ok = reference or file_in + ".ok"
    dipok = []
    is_file = os.path.isfile(file_ok)
    if is_file == False:

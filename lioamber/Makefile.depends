@@ -611,3 +611,24 @@ modusrs := subm_int1.o subm_int1G.o subm_int2.o subm_int3mem.o subm_int3lu.o dip
 modusrs += subm_intdip.o
 modusrs += cubegen.o basis_data.o grid.o input_read.o geometry_optim.o lj_switch.o
 $(modusrs:%.o=$(OBJPATH)/%.o) : ${OBJPATH}/constants_mod.mod
+
+# One spherical CPU implementation for the library and LIOsolo.
+ifeq ($(spherical),1)
+ifneq ($(cpu):$(cuda):$(precision),1:0:1)
+$(error Spherical LIO requires cpu=1 cuda=0 precision=1)
+endif
+OBJECTS += shell_model.o shell_solver.o shell_gradient.o spherical_cpu.o shell_grid.o shell_pbe.o
+shell_dir := spherical
+$(OBJPATH)/shell_model.o: $(shell_dir)/shell_model.f90 $(addprefix $(OBJPATH)/,basis_data.o one_electron.o coulomb_fit.o subm_int3lu.o lio_interface.o garcha_mod.o)
+$(OBJPATH)/shell_solver.o: $(shell_dir)/shell_solver.f90 $(OBJPATH)/shell_model.o
+$(OBJPATH)/shell_gradient.o: $(shell_dir)/shell_gradient.f90 $(OBJPATH)/shell_solver.o
+$(OBJPATH)/spherical_cpu.o: $(shell_dir)/spherical_cpu.f90 $(OBJPATH)/shell_gradient.o $(addprefix $(OBJPATH)/,scf_extrapolation.o initial_guess.o converger_subs.o constants_mod.o lionml_data.o)
+shell_f90 := shell_model.o shell_solver.o shell_gradient.o spherical_cpu.o
+$(addprefix $(OBJPATH)/,$(shell_f90)): $(MAKEFILES) | $(OBJPATH)
+	$(FC) -fPIC -O3 -fopenmp -fexternal-blas -fimplicit-none -I$(OBJPATH) -J$(OBJPATH) -c $(filter %.f90,$^) -o $@
+$(OBJPATH)/shell_grid.o: $(shell_dir)/grid.cpp ../g2g/shell_screen.h ../g2g/cpu/cpu_kernels.h ../g2g/lebedev_590.h | $(OBJPATH)
+	$(CXX) -fPIC -O2 -std=c++14 -I../g2g -DFULL_DOUBLE=1 -DGPU_KERNELS=0 -c $< -o $@
+$(OBJPATH)/shell_pbe.o: $(shell_dir)/pbe.cpp $(wildcard ../g2g/pointxc/*.h) | $(OBJPATH)
+	$(CXX) -fPIC -O2 -std=c++14 -I../g2g -DFULL_DOUBLE=1 -DGPU_KERNELS=0 -c $< -o $@
+$(addprefix $(OBJPATH)/,SCF_exter.o init_lio.o dft_get_qm_forces.o dft_get_mm_forces.o lio_finalize.o): $(OBJPATH)/spherical_cpu.o
+endif

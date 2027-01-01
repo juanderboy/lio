@@ -16,6 +16,9 @@ from pyscf.data.elements import ELEMENTS
 from scipy.sparse import block_diag
 from test_basis_reader import MODULES, ROOT
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
+from def2_basis import block
+
 DRIVER = MODULES + """
 program reference
   use basis_subs
@@ -62,19 +65,6 @@ contains
   end subroutine
 end program
 """
-
-
-def block(z, name):
-    columns = []
-    for l, *rows in gto.basis.load(name, ELEMENTS[z]):
-        alpha, *coeff = zip(*rows)
-        for c in coeff:
-            columns.append((l, list(zip(alpha, c))))
-    lines = [f"{z} {sum(len(c) for _, c in columns)} {len(columns)}",
-             " ".join(str(len(c)) for _, c in columns),
-             " ".join(str(l) for l, _ in columns)]
-    lines.extend(f"{a:.17g} {c:.17g}" for _, col in columns for a, c in col)
-    return "\n".join(lines) + "\n"
 
 
 def transforms(lines):

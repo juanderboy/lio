@@ -1,4 +1,4 @@
-! Opt-in LIOsolo single points. Do not expand real harmonics into the
+! Shared spherical CPU driver for LIOsolo and Amber. Do not expand real harmonics into the
 ! historical Cartesian s/p/d arrays or initialise the Cartesian G2G driver.
 module spherical_cpu
    use iso_c_binding, only: c_signed_char
@@ -17,39 +17,32 @@ module spherical_cpu
    use initial_guess_subs, only: initial_guess_1e
    use converger_data, only: nmax,told,etold,ndiis
    use garcha_mod, only: natom,nsol,iz,r,open,nunp,charge,iexch,igrid,igrid2,writeforces
+   use basis_subs, only: inspect_basis,molecular_shells
+   use basis_data, only: rmax,rmaxs,basis_set,int_basis,fitting_set
+   use garcha_mod, only: ntatom,rqm,pc,writexyz,fcoord
+   use lionml_data, only: spherical,shell_screen,shell_frames,shell_restart,shell_save
    implicit none
    private
-   public :: spherical_energy
+   public :: spherical_energy, spherical_amber_init, spherical_step, spherical_finish, get_gradient
+   type(molecular_shells), save :: model
+   integer, save :: occ(2),n,m
+   logical, save :: amber=.false.,first_output=.true.
+   real(dp), allocatable, save :: grad(:,:)
 contains
-   subroutine spherical_energy(input,coords,basis)
-      use basis_subs, only: inspect_basis,molecular_shells
-      use basis_data, only: rmax,rmaxs
-      use lio_interface, only: read_coords
-      use garcha_mod, only: ntatom,rqm,pc
-      character(20), intent(in) :: input,coords
-      character(*), intent(in) :: basis
-      type(molecular_shells) :: model
-      type(shell), allocatable :: orb(:),aux(:)
-      type(memo_cache) :: cache
-      integer :: unit,stat,n,m,i,j,ne,occ(2),ng,ndyn_steps,edyn_steps
-      character(256) :: shell_restart,shell_save
-      integer :: shell_frames,frame,output
-      integer, allocatable :: owner(:)
-      real(dp), allocatable :: raw(:),grad(:,:),charges(:)
-      integer(8) :: bytes
-      logical :: shell_screen,exists
-      real(dp) :: enuc,dist
-      real(dp), allocatable :: xyz(:,:),s(:,:),t(:,:),v(:,:),metric(:,:),empty(:,:,:),points(:,:),weights(:)
-      integer(c_signed_char), allocatable :: mask(:,:)
+   subroutine configure(input,expected)
+      character(*), intent(in) :: input
+      integer, intent(in) :: expected
+      integer :: unit,stat,ndyn_steps,edyn_steps
       ! Strict subset until every option has a spherical implementation.
       namelist /lio/ natom,nsol,charge,open,nunp,iexch,igrid,igrid2,nmax,ndiis,told,etold,rmax,rmaxs, &
-                     writeforces,shell_screen,shell_frames,shell_restart,shell_save
+                     spherical,basis_set,int_basis,fitting_set,writeforces,shell_screen,shell_frames, &
+                     shell_restart,shell_save,writexyz,fcoord
       namelist /lionml/ ndyn_steps,edyn_steps
       shell_restart=""
       shell_save=""
       shell_frames=1
       shell_screen=.false.
-      natom=0
+      natom=expected
       nsol=0
       told=1.d-7
       ! Mixed MEMO contractions can fluctuate by several 1e-8 Eh.
@@ -59,27 +52,30 @@ contains
       open(newunit=unit,file=input,status="old",action="read")
       read(unit,nml=lio,iostat=stat)
       if (stat/=0) error stop "invalid or unsupported spherical &lio option"
+      rewind(unit)
       read(unit,nml=lionml,iostat=stat)
       close(unit)
       if (stat>0.or.ndyn_steps/=0.or.edyn_steps/=0.or.nsol<0.or.(nsol>0.and.shell_frames>1)) &
          error stop "invalid spherical options: use zero dynamics steps and one frame for external charges"
+      if (.not.spherical.or.len_trim(basis_set)==0) error stop "missing spherical basis"
+      if (int_basis.and.(shell_restart/="".or.shell_save/="")) &
+         error stop "spherical checkpoints require a combined external basis file"
+      if (expected>0) then
+         if (natom/=expected.or.nsol/=0.or.shell_frames/=1.or.shell_save/="") &
+            error stop "Amber supplies the atom list and frames; shell_save requires LIOsolo"
+         if (shell_screen) error stop "Amber spherical gradients require the full grid"
+      endif
       if (writeforces.and.shell_screen) error stop "spherical gradients require the full grid"
       if (iexch/=9.or.igrid/=3.or.igrid2/=3) error stop "spherical CPU requires PBE and grid 3/3"
       if (shell_frames<1.or.natom<1.or.nunp<0.or.(.not.open.and.nunp/=0)) error stop "invalid spherical spin or atom count"
       if (.not.all(ieee_is_finite([told,etold,rmax,rmaxs])).or.min(told,etold,rmax)<=0.or. &
           rmaxs<0.or.rmaxs>rmax.or.nmax<2.or.ndiis<2) error stop "invalid spherical SCF settings"
-      inquire(file=coords,exist=exists)
-      if (.not.exists) error stop "missing coordinates"
-      if (shell_frames==1) then
-         call read_coords(coords)
-      else
-         ntatom=natom
-         allocate(iz(natom),r(natom,3),rqm(natom,3))
-         open(newunit=unit,file=coords,status="old",action="read")
-         call read_frame(unit,.true.)
-         call scf_extrap_reset()
-      endif
-      call inspect_basis(basis,"",.false.,iz,model,stat)
+   end subroutine
+
+   subroutine setup_basis()
+      integer :: stat,ne
+      first_output=.true.
+      call inspect_basis(basis_set,fitting_set,int_basis,iz,model,stat)
       if (stat/=0) error stop "invalid spherical basis"
       n=model%orbital%nsph
       m=model%auxiliary%nsph
@@ -89,46 +85,127 @@ contains
       print *, "Spherical CPU PBE: orbitals, auxiliaries, alpha, beta",n,m,occ
       if (n>46340) error stop "packed index overflow"
       if (8.d0*m*m>1024.d0**3) error stop "spherical auxiliary metric exceeds 1 GiB"
+      call scf_extrap_reset()
+   end subroutine
+
+   subroutine spherical_amber_init(input,atoms,qmcharge)
+      character(*), intent(in) :: input
+      integer, intent(in) :: atoms(:),qmcharge
+      if (amber) error stop "spherical Amber driver already initialized"
+      call configure(input,size(atoms))
+      if (charge/=qmcharge) error stop "inconsistent Amber QM charge"
+      allocate(iz(natom),rqm(natom,3))
+      iz=atoms
+      call setup_basis()
+      if (writexyz) open(unit=18,file=fcoord,status="replace",action="write")
+      amber=.true.
+   end subroutine
+
+   subroutine spherical_finish()
+      use garcha_mod, only: v,Em,Rm
+      if (amber.and.writexyz) close(18)
+      if (allocated(grad)) deallocate(grad)
+      if (allocated(iz)) deallocate(iz)
+      if (allocated(rqm)) deallocate(rqm)
+      if (allocated(r)) deallocate(r)
+      if (allocated(pc)) deallocate(pc)
+      if (allocated(v)) deallocate(v)
+      if (allocated(Em)) deallocate(Em)
+      if (allocated(Rm)) deallocate(Rm)
+      model=molecular_shells()
+      call scf_extrap_reset()
+      amber=.false.
+      spherical=.false.
+   end subroutine
+
+   subroutine get_gradient(values,offset)
+      real(dp), intent(out) :: values(:,:)
+      integer, intent(in) :: offset
+      if (.not.allocated(grad)) error stop "missing spherical gradient"
+      values=grad(:,offset+1:offset+size(values,2))
+   end subroutine
+
+   subroutine spherical_energy(input,coords)
+      use lio_interface, only: read_coords
+      character(20), intent(in) :: input,coords
+      integer :: unit,frame
+      logical :: exists
+      real(dp) :: energy
+      call configure(input,0)
+      inquire(file=coords,exist=exists)
+      if (.not.exists) error stop "missing coordinates"
+      if (shell_frames==1) then
+         call read_coords(coords)
+      else
+         ntatom=natom
+         allocate(iz(natom),r(natom,3),rqm(natom,3))
+         open(newunit=unit,file=coords,status="old",action="read")
+         call read_frame(unit,.true.)
+      endif
+      call setup_basis()
+      do frame=1,shell_frames
+         if (frame>1) call read_frame(unit,.false.)
+         if (shell_frames>1) print '(a,i0)',"Spherical frame ",frame
+         call spherical_step(energy,shell_frames>1,frame==shell_frames)
+      enddo
+      if (shell_frames>1) close(unit)
+      call spherical_finish()
+   end subroutine
+
+   subroutine spherical_step(energy,predict,last)
+      real(dp), intent(out) :: energy
+      logical, intent(in) :: predict,last
+      type(shell), allocatable :: orb(:),aux(:)
+      type(memo_cache) :: cache
+      integer :: i,j,ng,output
+      integer, allocatable :: owner(:)
+      integer(8) :: bytes
+      character(256) :: save_path
+      real(dp) :: enuc,dist
+      real(dp), allocatable :: xyz(:,:),s(:,:),t(:,:),v(:,:),metric(:,:),empty(:,:,:),points(:,:),weights(:)
+      real(dp), allocatable :: raw(:),charges(:)
+      integer(c_signed_char), allocatable :: mask(:,:)
+      save_path=""
+      if (last) save_path=shell_save
+      if (allocated(grad)) deallocate(grad)
       allocate(grad(3,ntatom),charges(ntatom))
       charges(:natom)=real(iz,dp)
       if (nsol>0) charges(natom+1:)=pc(natom+1:)
       if (.not.all(ieee_is_finite(charges))) error stop "invalid external charge"
-      do frame=1,shell_frames
-         if (frame>1) call read_frame(unit,.false.)
-         if (shell_frames>1) print '(a,i0)',"Spherical frame ",frame
-         xyz=transpose(r)
-         if (.not.all(ieee_is_finite(xyz))) error stop "invalid coordinates"
-         enuc=0
-         do i=1,ntatom
-            do j=1,min(i-1,natom)
-               dist=norm2(xyz(:,i)-xyz(:,j))
-               if (dist<1.d-10) error stop "coincident nuclei"
-               enuc=enuc+charges(i)*charges(j)/dist
-            enddo
+      xyz=transpose(r)
+      if (.not.all(ieee_is_finite(xyz))) error stop "invalid coordinates"
+      enuc=0
+      do i=1,ntatom
+         do j=1,min(i-1,natom)
+            dist=norm2(xyz(:,i)-xyz(:,j))
+            if (dist<1.d-10) error stop "coincident nuclei"
+            enuc=enuc+charges(i)*charges(j)/dist
          enddo
-         call enumerate(model%orbital,iz,xyz,orb)
-         call enumerate(model%auxiliary,iz,xyz,aux)
-         call plan_memo(orb,m,.true.,cache,bytes)
-         if (bytes>4_8*1024**3) error stop "spherical MEMO tables exceed 4 GiB"
-         call native_grid(orb,iz,xyz,shell_screen,points,weights,mask,ng,owner,raw)
-         if (frame==1) allocate(s(n,n),t(n,n),v(n,n),metric(m,m),empty(0,0,0))
-         call integrals(orb,aux,xyz,iz,s,t,v,empty,metric,charges)
-         call build_packed(orb,aux,cache)
-         call iterate(orb,aux,xyz,charges,owner(:ng),raw(:ng),grad,cache,metric,s,t+v,enuc,occ, &
-                      points(:,:ng),weights(:ng),mask(:,:ng),shell_frames>1, &
-                      basis, shell_restart,merge(shell_save,repeat(" ",len(shell_save)),frame==shell_frames))
-         if (writeforces) then
-            if (frame==1) open(newunit=output,file="forces",status="replace",action="write")
-            do i=1,ntatom
-               write(output,'(i8,3es24.14)') i,grad(:,i)
-            enddo
-            if (frame==shell_frames) close(output)
-         endif
-         shell_restart=""
       enddo
-      if (shell_frames>1) then
-         close(unit)
-         call scf_extrap_reset()
+      call enumerate(model%orbital,iz,xyz,orb)
+      call enumerate(model%auxiliary,iz,xyz,aux)
+      call plan_memo(orb,m,.true.,cache,bytes)
+      if (bytes>4_8*1024**3) error stop "spherical MEMO tables exceed 4 GiB"
+      call native_grid(orb,iz,xyz,shell_screen,points,weights,mask,ng,owner,raw)
+      allocate(s(n,n),t(n,n),v(n,n),metric(m,m),empty(0,0,0))
+      call integrals(orb,aux,xyz,iz,s,t,v,empty,metric,charges)
+      call build_packed(orb,aux,cache)
+      call iterate(orb,aux,xyz,charges,owner(:ng),raw(:ng),grad,cache,metric,s,t+v,enuc,occ, &
+                   points(:,:ng),weights(:ng),mask(:,:ng),predict, &
+                   basis_set,shell_restart,save_path,energy)
+      shell_restart=""
+      if (amber) print '(a,i0)',"Spherical MM sites ",nsol
+      if (writeforces) then
+         if (first_output) then
+            open(newunit=output,file="forces",status="replace",action="write")
+         else
+            open(newunit=output,file="forces",position="append",action="write")
+         endif
+         first_output=.false.
+         do i=1,ntatom
+            write(output,'(i8,3es24.14)') i,grad(:,i)
+         enddo
+         close(output)
       endif
    end subroutine
 
@@ -159,7 +236,8 @@ contains
    end subroutine
 
    subroutine iterate(orb,aux,xyz,charges,owner,raw,grad,cache,metric,s,h,enuc,occ,points,weights,mask, &
-                      predict,basis,restart,save_path)
+                      predict,basis,restart,save_path,energy)
+      real(dp), intent(out) :: energy
       type(shell), intent(in) :: aux(:)
       real(dp), intent(in) :: xyz(:,:),raw(:),charges(:)
       integer, intent(in) :: owner(:)
@@ -180,7 +258,7 @@ contains
       real(dp), allocatable :: old_density(:),alpha(:),beta(:),hvec(:)
       logical :: converged,switched,keep_grid,used_pseudo
       real(dp) :: electrons(2),sz,s2
-      real(dp) :: exc,part,ej,energy,previous,gap,next_gap,factor
+      real(dp) :: exc,part,ej,previous,gap,next_gap,factor
       integer :: n,i,k,iter,lo,hi,nb,spins,np,first,last,streak(2)
       n=size(s,1)
       allocate(fit(size(metric,1)))
@@ -210,7 +288,7 @@ contains
             old_density=alpha
             if (open) old_density=alpha+beta
          else if (predict) then
-            call scf_extrap_predict(n,np,old_density,alpha,beta,open,r,natom,lowdin)
+            call scf_extrap_predict(n,np,old_density,alpha,beta,open,r(:natom,:),natom,lowdin)
          endif
       endif
       if (open) then
@@ -290,7 +368,7 @@ contains
       call xm%destroy()
       call ym%destroy()
       if (.not.converged) error stop "spherical SCF did not converge"
-      if (writeforces) then
+      if (writeforces.or.amber) then
          if (any(maxval(abs(metric),dim=1)==0)) error stop "spherical gradient requires full metric rank"
          call spherical_gradient(orb,aux,xyz,iz,charges,p,h,j,vx,fit,cache%limits(2),points,weights,owner,raw,grad)
       endif
@@ -321,7 +399,7 @@ contains
          if (open) old_density=alpha+beta
          lowdin=matmul(s,lowdin)
          if (save_path/="") call checkpoint(save_path,basis,n,occ,lowdin,alpha,beta,.false.)
-         if (predict) call scf_extrap_store(n,np,old_density,alpha,beta,open,r,natom,lowdin)
+         if (predict) call scf_extrap_store(n,np,old_density,alpha,beta,open,r(:natom,:),natom,lowdin)
       endif
       print '(a,f24.12)',"Spherical PBE energy (Eh) ",energy
    end subroutine

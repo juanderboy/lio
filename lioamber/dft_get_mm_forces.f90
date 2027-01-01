@@ -2,6 +2,10 @@
 !%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%!
 ! Calculates the QMMM forces in the QM and the MM regions.
 subroutine dft_get_mm_forces(dxyzcl, dxyzqm)
+#ifdef SPHERICAL_CPU
+   use lionml_data, only: spherical
+   use spherical_cpu, only: get_gradient
+#endif
    use garcha_mod, only: natom, ntatom, r, d, pc, Iz, nsol, Pmat_vec
    use basis_data, only: M
    use faint_cpu , only: int1G, intsolG
@@ -19,6 +23,12 @@ subroutine dft_get_mm_forces(dxyzcl, dxyzqm)
    LIODBLE, dimension (:,:), allocatable :: ff, ffcl
    integer :: MM, iatom, jatom, jcrd, igpu
 
+#ifdef SPHERICAL_CPU
+   if (spherical) then
+      call get_gradient(dxyzcl,natom)
+      return
+   endif
+#endif
    if (nsol .le. 0) return
    MM = M * (M +1) / 2
 

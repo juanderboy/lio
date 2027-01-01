@@ -12,6 +12,11 @@
 ! Performs SCF setup and routine calls from AMBER.                             !
 !%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%!
       subroutine SCF_in(E,qmcoords,clcoords,nsolin,dipxyz)
+#ifdef SPHERICAL_CPU
+      use lionml_data, only: spherical
+      use spherical_cpu, only: spherical_step
+      use constants_mod, only: bohr
+#endif
       use lio_interface, only: dft_get_mm_forces, dft_get_qm_forces, liomain, recenter_coords
       use garcha_mod, only : r, v, Em, Rm, pc, natom, ntatom, nsol, rqm, &
                              writexyz, Iz
@@ -23,6 +28,15 @@
 
           LIODBLE :: E, dipxyz(3)
           integer :: i, j, n
+          LIODBLE :: angstrom_per_bohr,xyz_scale
+          angstrom_per_bohr=0.529177D0
+          xyz_scale=0.52917725D0
+#ifdef SPHERICAL_CPU
+          if (spherical) then
+             angstrom_per_bohr=bohr
+             xyz_scale=bohr
+          endif
+#endif
 
           nsol = nsolin ; ntatom = nsol + natom ;
 
@@ -45,23 +59,30 @@
 
           do i=1,natom
               do j=1,3
-                 r(i,j)  = qmcoords(j,i) /0.529177D0
-                 rqm(i,j)= qmcoords(j,i) /0.529177D0
+                 r(i,j)  = qmcoords(j,i) /angstrom_per_bohr
+                 rqm(i,j)= qmcoords(j,i) /angstrom_per_bohr
               enddo
-              if(writexyz) write(18,345) Iz(i), rqm(i,:)*0.52917725D0
+              if(writexyz) write(18,345) Iz(i), rqm(i,:)*xyz_scale
           enddo
 
           do i=1,nsol
               n = natom + i
               pc(n) = clcoords(4,i)
               do j=1,3
-                  r(n,j) = clcoords(j,i) / 0.529177D0
+                  r(n,j) = clcoords(j,i) / angstrom_per_bohr
               enddo
               !if(writexyz) write(18,346) pc(n), r(n,:)*0.529
           enddo
           call recenter_coords(rqm, r, natom, nsol)
 
           ! Calls liomain, which performs common procedures and SCF.
+#ifdef SPHERICAL_CPU
+          if (spherical) then
+             call spherical_step(E,.true.,.false.)
+             dipxyz=0.d0
+             return
+          endif
+#endif
           call liomain(E, dipxyz)
 
  345  format(2x, I2,    2x, 3(f10.6,2x))

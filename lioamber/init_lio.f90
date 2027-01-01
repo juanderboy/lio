@@ -16,6 +16,9 @@
 ! Subroutine lio_defaults gives default values to LIO runtime options.         !
 !%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%!
 subroutine lio_defaults()
+#ifdef SPHERICAL_CPU
+    use lionml_data, only: spherical
+#endif
 
     use garcha_mod, only : sander_gradients, force_output_pending
     use garcha_mod, only : fcoord, OPEN, VCINP, Iexch, restart_freq, NUNP,     &
@@ -42,6 +45,9 @@ subroutine lio_defaults()
     implicit none
 
 !   Names of files used for input and output.
+#ifdef SPHERICAL_CPU
+    spherical=.false.
+#endif
     fcoord             = 'qm.xyz'      ;
 
 !   Theory level options.
@@ -200,6 +206,10 @@ end subroutine init_lio_common
 !%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%!
 subroutine init_lio_amber_new(natomin, Izin, nclatom, charge_i, amber_dt, &
                               input_file, do_ehren_fsh, do_ljs)
+#ifdef SPHERICAL_CPU
+   use lionml_data, only: spherical
+   use spherical_cpu, only: spherical_amber_init
+#endif
    use lio_interface, only: lio_defaults, read_options, init_lio_common, dft_get_mm_forces
 
    use garcha_mod, only: charge, first_step, Iz
@@ -225,6 +235,14 @@ subroutine init_lio_amber_new(natomin, Izin, nclatom, charge_i, amber_dt, &
    ! Previous options are overwritten.
    call read_options(input_file, ierr)
    if (ierr > 0) return
+#ifdef SPHERICAL_CPU
+   if (spherical) then
+      call spherical_amber_init(input_file,Izin,charge_i)
+      do_ehren_fsh=.false.
+      do_ljs=.false.
+      return
+   endif
+#endif
 
    ! Initializes LIO. The last argument indicates LIO is not being used alone.
    first_step = .true.
@@ -357,6 +375,10 @@ subroutine init_lio_amber(natomin, Izin, nclatom, charge_i, basis_i, output_i, &
                           IGRID2_i , timedep_i , tdstep_i, ntdstep_i, field_i, &
                           exter_i, a0_i, epsilon_i, Fx_i, Fy_i, Fz_i, NBCH_i,  &
                           propagator_i, writedens_i, tdrestart_i)
+#ifdef SPHERICAL_CPU
+   use lionml_data, only: spherical
+   use spherical_cpu, only: spherical_amber_init
+#endif
    use lio_interface, only: lio_defaults, read_options, init_lio_common, dft_get_mm_forces
 
    use garcha_mod    , only: fcoord, OPEN, charge, propagator, NBCH,&
@@ -423,6 +445,14 @@ subroutine init_lio_amber(natomin, Izin, nclatom, charge_i, basis_i, output_i, &
    inputFile = 'lio.in'
    call read_options(inputFile, ierr)
    if (ierr > 0) return
+#ifdef SPHERICAL_CPU
+   if (spherical) then
+      call spherical_amber_init(inputFile,Izin,charge_i)
+      if (timedep/=0.or.field.or.tdrestart) error stop "spherical Amber requires ground-state PBE"
+      sander_gradients=.true.
+      return
+   endif
+#endif
 
    inquire(file = basis_i, exist = file_exists)
    if (file_exists) then

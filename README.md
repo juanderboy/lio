@@ -3,6 +3,11 @@ LIO Project
 
 [Install LIO on Ubuntu or WSL2 with CPU, GPU and Sander support](docs/instalacion.md)
 
+Experimental [spherical bases in LIOsolo and Sander](liosolo/shell_pbe/README.md#shared-cpu-library)
+are available with `bash install.sh --cpu --spherical`. Enable them per calculation
+with `spherical=t`. Cartesian calculations remain the default.
+
+
 [Analytic PBE quadrature gradients on CPU and CUDA](docs/pbe_gradient.md)
 
 ## Basis input checks

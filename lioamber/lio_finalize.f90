@@ -1,5 +1,9 @@
 #include "datatypes/datatypes.fh"
 subroutine lio_finalize()
+#ifdef SPHERICAL_CPU
+   use lionml_data, only: spherical
+   use spherical_cpu, only: spherical_finish
+#endif
    use lio_interface, only: generalecp
 ! Deallocation and finalizations.
    use garcha_mod , only: Smat, RealRho, sqsm, Eorbs, Eorbs_b, &
@@ -17,6 +21,12 @@ subroutine lio_finalize()
    use gpu_timers_interface
    use gpu_interface
    implicit none
+#ifdef SPHERICAL_CPU
+   if (spherical) then
+      call spherical_finish()
+      return
+   endif
+#endif
    call basis_deinit() ! Deallocates basis variables.
    if (ecpmode) call generalECP(4) ! Deallocates ECP variables.
 

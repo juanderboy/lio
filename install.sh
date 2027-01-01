@@ -3,18 +3,20 @@
 set -eo pipefail
 cd "$(dirname "$0")"
 mode=gpu
+spherical=0
 check=0
 prefix=
 amber=
 jobs=${JOBS:-4}
 usage() {
-  echo 'Usage: ./install.sh [--check] [--gpu|--cpu] [--prefix NEW_DIR] [--amber /path/to/ambertools26.tar.bz2]'
+  echo 'Usage: ./install.sh [--check] [--gpu|--cpu] [--spherical] [--prefix NEW_DIR] [--amber /path/to/ambertools26.tar.bz2]'
 }
 while (($#)); do
   case $1 in
     --check) check=1 ;;
     --gpu) mode=gpu ;;
     --cpu) mode=cpu ;;
+    --spherical) spherical=1 ;;
     --amber) amber=${2:?Missing AmberTools26 archive}; shift ;;
     --prefix) prefix=${2:?Missing prefix}; shift ;;
     --help|-h) usage; exit ;;
@@ -23,6 +25,10 @@ while (($#)); do
   shift
 done
 [[ $jobs =~ ^[1-9][0-9]*$ ]] || exit 2
+if (( spherical )) && [[ $mode != cpu ]]; then
+  echo 'Use --cpu with --spherical. The spherical kernels require CPU double precision.' >&2
+  exit 2
+fi
 bad=0
 printf 'LIO · Dependency check for %s%s\n' "${mode^^}" "${amber:+ + Sander}"
 missing() { printf '[ERROR] Missing or incompatible dependency: %s\n' "$*" >&2; bad=$((bad+1)); }
@@ -57,6 +63,7 @@ else
   echo 'Cannot check BLAS, LAPACK and OpenBLAS without gcc.'
 fi
 opts=(cpu=1 cuda=0)
+if (( spherical )); then opts+=(precision=1 spherical=1); fi
 if [[ $mode == gpu ]]; then
   if [[ -z $CUDA_HOME ]]; then
     if command -v nvcc >/dev/null; then CUDA_HOME=$(dirname "$(dirname "$(realpath "$(command -v nvcc)")")")
@@ -171,7 +178,9 @@ source "$prefix/activate.sh"
   OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 bash run.sh
   grep 'Convergence achieved' output
   if [[ $mode == gpu ]]; then grep 'GPU Device used' output; fi
-  python3 check_test.py
+  if (( spherical )); then python3 check_test.py --cpu-double
+  else python3 check_test.py
+  fi
 )
 if [[ -n $amber ]]; then
   cd "$prefix"
