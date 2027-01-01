@@ -15,6 +15,17 @@
 !   * select_methods                                                          !
 !                                                                             !
 !#############################################################################!
+! Read the current budget on every pass: the optional Cartesian linear
+! search can extend it after the initial DIIS budget is exhausted.
+logical function scf_next_iteration(iter, converged)
+   use converger_data, only: nmax
+   integer, intent(inout) :: iter
+   logical, intent(in) :: converged
+
+   scf_next_iteration = .not. converged .and. iter < nmax
+   if (scf_next_iteration) iter = iter + 1
+end function scf_next_iteration
+
 subroutine converger_options_check(energ_all_iter)
    ! Checks input options so that there are not unfortunate clashes.
    use converger_data, only: damping_factor, gOld, DIIS, hybrid_converg, &
@@ -519,7 +530,8 @@ subroutine scf_accept_density(previous, current, old_energy, energy, iter, conve
    LIODBLE, intent(in) :: old_energy, energy
    integer, intent(in) :: iter
    logical, intent(in) :: open_shell
-   logical, intent(out) :: converged, switched
+   logical, intent(out) :: converged
+   logical, intent(inout) :: switched
    call converger_check(previous, current, old_energy, energy, iter, converged, open_shell, switched)
    call sprepack('L', size(current,1), previous, current)
 end subroutine scf_accept_density
@@ -540,7 +552,8 @@ subroutine converger_check(rho_old, rho_new, energy_old, energy_new, &
    logical     , intent(in)  :: open_shell
    LIODBLE, intent(in)  :: energy_old, energy_new
    LIODBLE, intent(in)  :: rho_new(:,:), rho_old(:)
-   logical     , intent(out) :: is_converged, ls_change
+   logical     , intent(out) :: is_converged
+   logical, intent(inout) :: ls_change
 
    integer      :: jj, kk, Rposition, M2, n_dim
    LIODBLE :: del, e_diff

@@ -20,12 +20,14 @@ module shell_model
    end type
    interface
       subroutine shell_grid3(n,z,xyz,nr,rm,e50,w50,e194,w194,cap,points,w,count, &
-                             ns,atom,ell,bounds,mask) bind(c)
+                             ns,atom,ell,bounds,mask,owner,raw) bind(c)
          use iso_c_binding, only: c_int,c_double,c_signed_char
          integer(c_int), value :: n,cap,ns
          integer(c_int), intent(in) :: atom(*),ell(*)
          real(c_double), intent(in) :: bounds(3,*)
          integer(c_signed_char), intent(out) :: mask(*)
+         integer(c_int), optional, intent(out) :: owner(*)
+         real(c_double), optional, intent(out) :: raw(*)
          integer(c_int), intent(in) :: z(*),nr(0:*)
          real(c_double), intent(in) :: xyz(3,*),rm(0:*),e50(50,3),w50(50),e194(194,3),w194(194)
          real(c_double), intent(out) :: points(3,*),w(*)
@@ -33,10 +35,12 @@ module shell_model
       end subroutine
    end interface
 contains
-   subroutine native_grid(orb,z,xyz,screen,points,weights,mask,ng)
+   subroutine native_grid(orb,z,xyz,screen,points,weights,mask,ng,owner,raw)
       use iso_c_binding, only: c_signed_char
       use garcha_mod, only: nr2,rm2,e_,wang,e3,wang3
       use lio_interface, only: gridlio
+      integer, allocatable, optional, intent(out) :: owner(:)
+      real(dp), allocatable, optional, intent(out) :: raw(:)
       type(shell), intent(in) :: orb(:)
       integer, intent(in) :: z(:)
       real(dp), intent(in) :: xyz(:,:)
@@ -60,8 +64,15 @@ contains
       if (cap<=0 .or. cap>10000000) error stop "invalid grid capacity"
       if (real(ns,dp)*cap>1024.d0**3) error stop "screening mask too large"
       allocate(points(3,cap),weights(cap),mask(ns,cap))
-      call shell_grid3(nat,z,xyz,nr2,rm2,e_,wang,e3,wang3,cap,points,weights,ng, &
-                       ns,orb%atom,orb%basis%l,bounds,mask)
+      if (present(owner).neqv.present(raw)) error stop "incomplete grid metadata"
+      if (present(owner).and.present(raw)) then
+         allocate(owner(cap),raw(cap))
+         call shell_grid3(nat,z,xyz,nr2,rm2,e_,wang,e3,wang3,cap,points,weights,ng, &
+                          ns,orb%atom,orb%basis%l,bounds,mask,owner,raw)
+      else
+         call shell_grid3(nat,z,xyz,nr2,rm2,e_,wang,e3,wang3,cap,points,weights,ng, &
+                          ns,orb%atom,orb%basis%l,bounds,mask)
+      endif
       if (ng<=0) error stop "grid generation failed"
       print *, "LIO level 3 points",ng
    end subroutine
@@ -105,28 +116,35 @@ contains
    end subroutine
 
    ! A zero-sized B selects direct contraction in the SCF loop.
-   subroutine integrals(orb,aux,xyz,z,s,t,v,b,metric)
+   subroutine integrals(orb,aux,xyz,z,s,t,v,b,metric,sites)
+      real(dp), optional, intent(in) :: sites(:)
+      real(dp), allocatable :: charges(:)
       type(shell), intent(in) :: orb(:),aux(:)
       real(dp), intent(in) :: xyz(:,:)
       integer, intent(in) :: z(:)
       real(dp), intent(out) :: s(:,:),t(:,:),v(:,:),b(:,:,:),metric(:,:)
       real(dp), allocatable :: pair(:,:,:),three(:,:,:)
       integer :: i,j,k,stat,ii,jj,kk
+      if (present(sites)) then
+         allocate(charges,source=sites)
+      else
+         allocate(charges,source=real(z,dp))
+      endif
       call factor_metric(aux,metric)
       do i=1,size(orb)
          do j=1,i
             associate (a=>orb(i),d=>orb(j))
-               call one_electron_block(a%basis,d%basis,a%center,d%center,xyz,real(z,dp),size(z),.true.,pair,stat)
+               call one_electron_block(a%basis,d%basis,a%center,d%center,xyz,charges,size(z),.true.,pair,stat)
                if (stat/=0) error stop "bad one-electron block"
                do ii=a%first,a%last
                   do jj=d%first,d%last
                      associate (p=>pair(ii-a%first+1,jj-d%first+1,:))
                         s(ii,jj)=p(1)
                         t(ii,jj)=p(2)
-                        v(ii,jj)=p(3)
+                        v(ii,jj)=p(3)+p(4)
                         s(jj,ii)=p(1)
                         t(jj,ii)=p(2)
-                        v(jj,ii)=p(3)
+                        v(jj,ii)=p(3)+p(4)
                      end associate
                   enddo
                enddo
@@ -232,7 +250,8 @@ contains
       !$omp end parallel do
    end subroutine
 
-   subroutine packed_j(cache,density,metric,jmat,energy)
+   subroutine packed_j(cache,density,metric,jmat,energy,fit)
+      real(dp), optional, intent(out) :: fit(:)
       real(dp), optional, intent(out) :: energy
       type(memo_cache), intent(in) :: cache
       real(dp), intent(in) :: density(:,:),metric(:,:)
@@ -254,6 +273,7 @@ contains
       ! Total density gives the same J for both spins. Zero H isolates J.
       call memo_fit(np,m,size(cache%idx),size(cache%idx_s),cache%cool,cache%cools, &
                     cache%idx,cache%idx_s,af,rho,unused,fock,h,.false.,.true.,ea,eb,projector=metric)
+      if (present(fit)) fit=af
       if (present(energy)) energy=ea-0.5_dp*eb
       k=1
       do nu=1,n
@@ -363,8 +383,9 @@ contains
    end subroutine
 
    ! Monomial derivatives are evaluated without division, including on axes.
-   subroutine grid_values(orb,points,ao,mask)
+   subroutine grid_values(orb,points,ao,mask,hess)
       use iso_c_binding, only: c_signed_char
+      real(dp), optional, intent(out) :: hess(:,:,:,:)
       integer(c_signed_char), intent(in) :: mask(:,:)
       type(shell), intent(in) :: orb(:)
       real(dp), intent(in) :: points(:,:)
@@ -373,6 +394,8 @@ contains
       integer, allocatable :: powers(:,:)
       integer :: i,j,k,d,u,stat,first,ex(3),lower(3)
       real(dp) :: r(3),rr
+      real(dp), allocatable :: ddr(:),second(:)
+      integer :: a,b,mult
       do i=1,size(orb)
          associate (sh=>orb(i)%basis)
             call normalized_contractions(sh,coef,stat)
@@ -380,10 +403,12 @@ contains
             powers=cartesian_powers(sh%l)
             tr=cartesian_to_spherical(sh%l)
             allocate(pol(size(tr,1),0:3))
+            allocate(second(size(tr,1)))
             do j=1,size(points,2)
                if (size(mask,1)>0) then
                   if (mask(i,j)==0) then
                      ao(j,orb(i)%first:orb(i)%last,:)=0.d0
+                     if (present(hess)) hess(j,orb(i)%first:orb(i)%last,:,:)=0
                      cycle
                   endif
                endif
@@ -392,6 +417,7 @@ contains
                g=exp(-rr*sh%exponents)
                rad=matmul(g,coef)
                dr=matmul(-2*g*sh%exponents,coef)
+               if (present(hess)) ddr=matmul(4*g*sh%exponents**2,coef)
                do k=1,size(tr,1)
                   ex=powers(:,k)
                   pol(k,0)=product(r**ex)
@@ -408,10 +434,30 @@ contains
                      do d=1,3
                         values(:,d+1)=rad(u)*matmul(pol(:,d),tr)+dr(u)*r(d)*values(:,1)
                      enddo
+                     if (present(hess)) then
+                        do a=1,3
+                           do b=1,a
+                              do k=1,size(tr,1)
+                                 lower=powers(:,k)
+                                 mult=lower(a)
+                                 lower(a)=max(0,lower(a)-1)
+                                 mult=mult*lower(b)
+                                 lower(b)=max(0,lower(b)-1)
+                                 second(k)=mult*product(r**lower)
+                              enddo
+                              associate (h=>hess(j,first:first+size(tr,2)-1,a,b))
+                                 h=matmul(rad(u)*second+dr(u)*(r(a)*pol(:,b)+r(b)*pol(:,a)),tr) &
+                                   +(ddr(u)*r(a)*r(b)+merge(dr(u),0._dp,a==b))*values(:,1)
+                                 hess(j,first:first+size(tr,2)-1,b,a)=h
+                              end associate
+                           enddo
+                        enddo
+                     endif
                      values(:,1)=rad(u)*values(:,1)
                   end associate
                enddo
             enddo
+            deallocate(second)
             deallocate(pol)
          end associate
       enddo

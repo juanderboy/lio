@@ -44,6 +44,7 @@ program test_scf_update
    if (maxval(abs(ao-coef))>1.d-12.or.any(dens%data_AO/=0.d0)) error stop "empty spin channel"
 
    ! Only the lower triangle participates. The check must precede packing.
+   switched=.false.
    previous=0
    current=reshape([1.d0,0.25d0,-9.d0,2.d0],[2,2])
    call scf_accept_density(previous,current,0.d0,0.d0,1,converged,.false.,switched)

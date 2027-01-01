@@ -9,7 +9,7 @@ extern "C" void shell_grid3(int n, const int* z, const double* xyz,
                             const double* w50, const double* e194, const double* w194,
                             int capacity, double* points, double* weights, int* count,
                             int ns, const int* atom, const int* ell,
-                            const double* bounds, signed char* mask) {
+                            const double* bounds, signed char* mask, int* owner, double* raw) {
   G2G::ShellScreen screen(n, xyz, ns, atom, ell, bounds);
   std::vector<unsigned> ids(n);
   std::vector<double> x(n), y(n), zz(n), radius(n), distances(n * n);
@@ -67,6 +67,8 @@ extern "C" void shell_grid3(int n, const int* z, const double* xyz,
         points[3 * k] = px;
         points[3 * k + 1] = py;
         points[3 * k + 2] = pz;
+        if (owner) owner[k] = i + 1;
+        if (raw) raw[k] = wr * (size == 590 ? G2G::kLebedev590[j][3] : w[j]);
         weights[k++] = weight;
       }
     }

@@ -48,7 +48,7 @@ subroutine SCF(E, fock_aop, rho_aop, fock_bop, rho_bop)
                              C_on_occ
    use converger_subs, only: converger_init, scf_update_spin, converger_setup, &
                              scf_accept_density, rho_ls_init, do_rho_ls,         &
-                             rho_ls_switch
+                             rho_ls_switch, scf_next_iteration
    use typedef_operator, only: operator
    use typedef_cumat   , only: cumat_r
    use trans_Data    , only: gaussian_convert, rho_exc, translation
@@ -548,8 +548,6 @@ subroutine SCF(E, fock_aop, rho_aop, fock_bop, rho_bop)
       call g2g_timer_sum_stop('Initialize SCF')
 
 !------------------------------------------------------------------------------!
-! TODO: Maybe evaluate conditions for loop continuance at the end of loop
-!       and condense in a single "keep_iterating" or something like that.
    if (verbose > 1) then
       write(*,*)
       write(*,'(A)') "Starting SCF cycles."
@@ -563,12 +561,11 @@ subroutine SCF(E, fock_aop, rho_aop, fock_bop, rho_bop)
    converged = .false.
    call converger_init( M_f, OPEN )
 
-   do 999 while ( (.not. converged) .and. (niter <= nMax) )
+   do while (scf_next_iteration(niter, converged))
       call g2g_timer_start('Total iter')
       call g2g_timer_sum_start('Iteration')
       call g2g_timer_sum_start('Fock integrals')
 
-      niter = niter + 1
       t_iter0   = omp_get_wtime()
       t_fock_w  = 0.0d0
       t_build_w = 0.0d0
@@ -940,7 +937,7 @@ subroutine SCF(E, fock_aop, rho_aop, fock_bop, rho_bop)
 
       call g2g_timer_stop('Total iter')
       call g2g_timer_sum_pause('Iteration')
-999 continue
+   enddo
 
    call g2g_timer_sum_start('Finalize SCF')
 
@@ -982,8 +979,8 @@ subroutine SCF(E, fock_aop, rho_aop, fock_bop, rho_bop)
    endif
 
    ! Checks of convergence
-   if (niter >= nMax) then
-      call write_final_convergence(.false., nMax, Evieja)
+   if (.not. converged) then
+      call write_final_convergence(.false., niter, Evieja)
       noconverge = noconverge + 1
       converge   = 0
    else

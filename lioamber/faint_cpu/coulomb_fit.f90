@@ -12,26 +12,28 @@ module coulomb_fit
 contains
 
 ! (P|Q) is (P 1|Q) with a constant, unnormalized second factor.
-pure subroutine metric_block(left,right,a,b,spherical,block,status)
+pure subroutine metric_block(left,right,a,b,spherical,block,status,axis)
    type(contracted_shell), intent(in) :: left,right
    real(dp), intent(in) :: a(3),b(3)
    logical, intent(in) :: spherical
    real(dp), allocatable, intent(out) :: block(:,:)
+   integer, optional, intent(in) :: axis
    integer, intent(out) :: status
    real(dp), allocatable :: tmp(:,:,:)
-   call evaluate(left,right,a,b,spherical,tmp,status)
+   call evaluate(left,right,a,b,spherical,tmp,status,axis=axis)
    if (status == 0) block = tmp(:,1,:)
 end subroutine
 
 ! (ij|P), component order and normalization as in one_electron_block.
-pure subroutine three_center_block(left,right,aux,a,b,c,spherical,block,status,window)
+pure subroutine three_center_block(left,right,aux,a,b,c,spherical,block,status,window,axis)
    real(dp), optional, intent(in) :: window(2)
    type(contracted_shell), intent(in) :: left,right,aux
    real(dp), intent(in) :: a(3),b(3),c(3)
    logical, intent(in) :: spherical
    real(dp), allocatable, intent(out) :: block(:,:,:)
+   integer, optional, intent(in) :: axis
    integer, intent(out) :: status
-   call evaluate(left,aux,a,c,spherical,block,status,right,b,window)
+   call evaluate(left,aux,a,c,spherical,block,status,right,b,window,axis)
 end subroutine
 
 pure function component_map(l,spherical) result(t)
@@ -50,7 +52,7 @@ pure function component_map(l,spherical) result(t)
    endif
 end function
 
-pure subroutine evaluate(left,aux,a,c,spherical,block,status,right,b,window)
+pure subroutine evaluate(left,aux,a,c,spherical,block,status,right,b,window,axis)
    real(dp), optional, intent(in) :: window(2)
    type(contracted_shell), intent(in) :: left,aux
    type(contracted_shell), optional, intent(in) :: right
@@ -58,12 +60,15 @@ pure subroutine evaluate(left,aux,a,c,spherical,block,status,right,b,window)
    real(dp), optional, intent(in) :: b(3)
    logical, intent(in) :: spherical
    real(dp), allocatable, intent(out) :: block(:,:,:)
+   integer, optional, intent(in) :: axis
    integer, intent(out) :: status
    real(dp), allocatable :: ca(:,:),cb(:,:),cc(:,:),beta(:),ta(:,:),tb(:,:),tc(:,:)
    real(dp), allocatable :: raw(:,:,:),pair(:,:,:),mapped(:,:,:)
    integer, allocatable :: pa(:,:),pb(:,:),pc(:,:)
    real(dp) :: center_b(3),weight,rexp
-   integer :: lb,na,nb,nc,i,j,k,u,v,w,x,y,z
+   integer, allocatable :: raised(:,:),lowered(:,:)
+   real(dp), allocatable :: low(:,:,:)
+   integer :: h,lb,na,nb,nc,i,j,k,u,v,w,x,y,z
 
    status = 1
    if (.not. all(ieee_is_finite(a)) .or. .not. all(ieee_is_finite(c))) return
@@ -96,6 +101,17 @@ pure subroutine evaluate(left,aux,a,c,spherical,block,status,right,b,window)
    nc = size(tc,2)
    allocate(raw(size(pa,2),size(pb,2),size(pc,2)),pair(na,nb,size(pc,2)),mapped(na,nb,nc))
    allocate(block(na*size(ca,2),nb*size(cb,2),nc*size(cc,2)),source=0.0_dp)
+   if (present(axis)) then
+      if (axis<1.or.axis>3) then
+         status=1
+         return
+      endif
+      raised=pa
+      lowered=pa
+      raised(axis,:)=pa(axis,:)+1
+      lowered(axis,:)=max(0,pa(axis,:)-1)
+      allocate(low,mold=raw)
+   endif
    do i=1,size(ca,1)
       do j=1,size(cb,1)
          if (present(window)) then
@@ -103,7 +119,15 @@ pure subroutine evaluate(left,aux,a,c,spherical,block,status,right,b,window)
             if (rexp<window(1).or.rexp>=window(2)) cycle
          endif
          do k=1,size(cc,1)
-            call primitive(a,center_b,c,left%exponents(i),beta(j),aux%exponents(k),pa,pb,pc,raw)
+            if (present(axis)) then
+               call primitive(a,center_b,c,left%exponents(i),beta(j),aux%exponents(k),raised,pb,pc,raw)
+               call primitive(a,center_b,c,left%exponents(i),beta(j),aux%exponents(k),lowered,pb,pc,low)
+               do h=1,size(pa,2)
+                  raw(h,:,:)=2*left%exponents(i)*raw(h,:,:)-pa(axis,h)*low(h,:,:)
+               enddo
+            else
+               call primitive(a,center_b,c,left%exponents(i),beta(j),aux%exponents(k),pa,pb,pc,raw)
+            endif
             do z=1,size(pc,2)
                pair(:,:,z) = matmul(transpose(ta),matmul(raw(:,:,z),tb))
             enddo
@@ -140,7 +164,7 @@ pure subroutine primitive(a,b,c,alpha,beta,gamma,pa,pb,pc,raw)
    real(dp) :: p,center(3),prefactor
    integer :: la,lb,lc,n,i,j,k,d,u,v,x,y,z,limit(3)
 
-   la = sum(pa(:,1))
+   la = maxval(sum(pa,dim=1))
    lb = sum(pb(:,1))
    lc = sum(pc(:,1))
    n = la+lb+lc

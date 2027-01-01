@@ -28,6 +28,8 @@ module scf_extrapolation
    private
    public :: scf_extrap_predict, scf_extrap_store, scf_extrap_reset
 
+   public :: ao_vec_to_lowdin_vec, lowdin_vec_to_ao_vec
+
    integer, parameter :: max_order = 4
    logical, parameter :: enabled   = .true.
 

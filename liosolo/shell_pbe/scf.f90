@@ -6,10 +6,11 @@ module shell_solver
    public :: solve, xc
    integer, parameter :: history=8
    interface
-      subroutine shell_pbe_points(n,rho,weights,deriv,energy) bind(c)
+      subroutine shell_pbe_points(n,rho,weights,deriv,energy,local) bind(c)
          use iso_c_binding, only: c_int,c_double
          integer(c_int), value :: n
          real(c_double), intent(in) :: rho(4,n,2),weights(n)
+         real(c_double), optional, intent(out) :: local(n)
          real(c_double), intent(out) :: deriv(4,n,2),energy
       end subroutine
       subroutine dgesv(n,nrhs,a,lda,ipiv,b,ldb,info)
@@ -18,7 +19,8 @@ module shell_solver
       end subroutine
    end interface
 contains
-   subroutine xc(ao,weights,p,rho,exc,vxc)
+   subroutine xc(ao,weights,p,rho,exc,vxc,partials,local)
+      real(dp), optional, intent(out) :: partials(:,:,:),local(:)
       real(dp), intent(in) :: ao(:,:,0:),weights(:),p(:,:,:)
       real(dp), intent(out) :: rho(:,:,:),exc,vxc(:,:,:)
       real(dp), allocatable :: work(:,:),deriv(:,:,:)
@@ -33,7 +35,8 @@ contains
          enddo
       enddo
       if (.not.all(ieee_is_finite(rho))) error stop "non-finite density"
-      call shell_pbe_points(n,rho,weights,deriv,exc)
+      call shell_pbe_points(n,rho,weights,deriv,exc,local)
+      if (present(partials)) partials=deriv
       do s=1,2
          do i=1,size(work,2)
             work(:,i)=0.5_dp*deriv(1,:,s)*ao(:,i,0)

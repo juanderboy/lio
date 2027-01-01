@@ -5,11 +5,14 @@ module spherical_cpu
    use ieee_arithmetic, only: ieee_is_finite
    use shell_model, only: dp,shell,memo_cache,enumerate,native_grid,grid_values, &
                           integrals,plan_memo,build_packed,packed_j,diagonalize
+   use scf_extrapolation, only: scf_extrap_predict,scf_extrap_store,scf_extrap_reset
+   use scf_extrapolation, only: ao_vec_to_lowdin_vec,lowdin_vec_to_ao_vec
+   use shell_gradient, only: spherical_gradient
    use shell_solver, only: xc
    use typedef_operator, only: operator
    use typedef_cumat, only: cumat_r
    use converger_subs, only: converger_init,converger_setup,scf_update_spin,converger_finalise, &
-                              scf_accept_density
+                              scf_accept_density,scf_next_iteration
    use packed_storage_interface, only: sprepack,spunpack_rho
    use initial_guess_subs, only: initial_guess_1e
    use converger_data, only: nmax,told,etold,ndiis
@@ -22,12 +25,17 @@ contains
       use basis_subs, only: inspect_basis,molecular_shells
       use basis_data, only: rmax,rmaxs
       use lio_interface, only: read_coords
+      use garcha_mod, only: ntatom,rqm,pc
       character(20), intent(in) :: input,coords
       character(*), intent(in) :: basis
       type(molecular_shells) :: model
       type(shell), allocatable :: orb(:),aux(:)
       type(memo_cache) :: cache
       integer :: unit,stat,n,m,i,j,ne,occ(2),ng,ndyn_steps,edyn_steps
+      character(256) :: shell_restart,shell_save
+      integer :: shell_frames,frame,output
+      integer, allocatable :: owner(:)
+      real(dp), allocatable :: raw(:),grad(:,:),charges(:)
       integer(8) :: bytes
       logical :: shell_screen,exists
       real(dp) :: enuc,dist
@@ -35,8 +43,11 @@ contains
       integer(c_signed_char), allocatable :: mask(:,:)
       ! Strict subset until every option has a spherical implementation.
       namelist /lio/ natom,nsol,charge,open,nunp,iexch,igrid,igrid2,nmax,ndiis,told,etold,rmax,rmaxs, &
-                     writeforces,shell_screen
+                     writeforces,shell_screen,shell_frames,shell_restart,shell_save
       namelist /lionml/ ndyn_steps,edyn_steps
+      shell_restart=""
+      shell_save=""
+      shell_frames=1
       shell_screen=.false.
       natom=0
       nsol=0
@@ -50,17 +61,24 @@ contains
       if (stat/=0) error stop "invalid or unsupported spherical &lio option"
       read(unit,nml=lionml,iostat=stat)
       close(unit)
-      if (stat>0.or.ndyn_steps/=0.or.edyn_steps/=0.or.writeforces.or.nsol/=0) &
-         error stop "spherical CPU supports isolated energies only"
+      if (stat>0.or.ndyn_steps/=0.or.edyn_steps/=0.or.nsol<0.or.(nsol>0.and.shell_frames>1)) &
+         error stop "invalid spherical options: use zero dynamics steps and one frame for external charges"
+      if (writeforces.and.shell_screen) error stop "spherical gradients require the full grid"
       if (iexch/=9.or.igrid/=3.or.igrid2/=3) error stop "spherical CPU requires PBE and grid 3/3"
-      if (natom<1.or.nunp<0.or.(.not.open.and.nunp/=0)) error stop "invalid spherical spin or atom count"
+      if (shell_frames<1.or.natom<1.or.nunp<0.or.(.not.open.and.nunp/=0)) error stop "invalid spherical spin or atom count"
       if (.not.all(ieee_is_finite([told,etold,rmax,rmaxs])).or.min(told,etold,rmax)<=0.or. &
           rmaxs<0.or.rmaxs>rmax.or.nmax<2.or.ndiis<2) error stop "invalid spherical SCF settings"
       inquire(file=coords,exist=exists)
       if (.not.exists) error stop "missing coordinates"
-      call read_coords(coords)
-      xyz=transpose(r)
-      if (.not.all(ieee_is_finite(xyz))) error stop "invalid coordinates"
+      if (shell_frames==1) then
+         call read_coords(coords)
+      else
+         ntatom=natom
+         allocate(iz(natom),r(natom,3),rqm(natom,3))
+         open(newunit=unit,file=coords,status="old",action="read")
+         call read_frame(unit,.true.)
+         call scf_extrap_reset()
+      endif
       call inspect_basis(basis,"",.false.,iz,model,stat)
       if (stat/=0) error stop "invalid spherical basis"
       n=model%orbital%nsph
@@ -69,28 +87,86 @@ contains
       if (ne<1.or.nunp>ne.or.mod(ne-nunp,2)/=0.or.ne+nunp>2*n) error stop "invalid electron count"
       occ=[(ne+nunp)/2,(ne-nunp)/2]
       print *, "Spherical CPU PBE: orbitals, auxiliaries, alpha, beta",n,m,occ
-      enuc=0
-      do i=1,natom
-         do j=1,i-1
-            dist=norm2(xyz(:,i)-xyz(:,j))
-            if (dist<1.d-10) error stop "coincident nuclei"
-            enuc=enuc+iz(i)*iz(j)/dist
-         enddo
-      enddo
       if (n>46340) error stop "packed index overflow"
       if (8.d0*m*m>1024.d0**3) error stop "spherical auxiliary metric exceeds 1 GiB"
-      call enumerate(model%orbital,iz,xyz,orb)
-      call enumerate(model%auxiliary,iz,xyz,aux)
-      call plan_memo(orb,m,.true.,cache,bytes)
-      if (bytes>4_8*1024**3) error stop "spherical MEMO tables exceed 4 GiB"
-      call native_grid(orb,iz,xyz,shell_screen,points,weights,mask,ng)
-      allocate(s(n,n),t(n,n),v(n,n),metric(m,m),empty(0,0,0))
-      call integrals(orb,aux,xyz,iz,s,t,v,empty,metric)
-      call build_packed(orb,aux,cache)
-      call iterate(orb,cache,metric,s,t+v,enuc,occ,points(:,:ng),weights(:ng),mask(:,:ng))
+      allocate(grad(3,ntatom),charges(ntatom))
+      charges(:natom)=real(iz,dp)
+      if (nsol>0) charges(natom+1:)=pc(natom+1:)
+      if (.not.all(ieee_is_finite(charges))) error stop "invalid external charge"
+      do frame=1,shell_frames
+         if (frame>1) call read_frame(unit,.false.)
+         if (shell_frames>1) print '(a,i0)',"Spherical frame ",frame
+         xyz=transpose(r)
+         if (.not.all(ieee_is_finite(xyz))) error stop "invalid coordinates"
+         enuc=0
+         do i=1,ntatom
+            do j=1,min(i-1,natom)
+               dist=norm2(xyz(:,i)-xyz(:,j))
+               if (dist<1.d-10) error stop "coincident nuclei"
+               enuc=enuc+charges(i)*charges(j)/dist
+            enddo
+         enddo
+         call enumerate(model%orbital,iz,xyz,orb)
+         call enumerate(model%auxiliary,iz,xyz,aux)
+         call plan_memo(orb,m,.true.,cache,bytes)
+         if (bytes>4_8*1024**3) error stop "spherical MEMO tables exceed 4 GiB"
+         call native_grid(orb,iz,xyz,shell_screen,points,weights,mask,ng,owner,raw)
+         if (frame==1) allocate(s(n,n),t(n,n),v(n,n),metric(m,m),empty(0,0,0))
+         call integrals(orb,aux,xyz,iz,s,t,v,empty,metric,charges)
+         call build_packed(orb,aux,cache)
+         call iterate(orb,aux,xyz,charges,owner(:ng),raw(:ng),grad,cache,metric,s,t+v,enuc,occ, &
+                      points(:,:ng),weights(:ng),mask(:,:ng),shell_frames>1, &
+                      basis, shell_restart,merge(shell_save,repeat(" ",len(shell_save)),frame==shell_frames))
+         if (writeforces) then
+            if (frame==1) open(newunit=output,file="forces",status="replace",action="write")
+            do i=1,ntatom
+               write(output,'(i8,3es24.14)') i,grad(:,i)
+            enddo
+            if (frame==shell_frames) close(output)
+         endif
+         shell_restart=""
+      enddo
+      if (shell_frames>1) then
+         close(unit)
+         call scf_extrap_reset()
+      endif
    end subroutine
 
-   subroutine iterate(orb,cache,metric,s,h,enuc,occ,points,weights,mask)
+   subroutine read_frame(unit,first)
+      use lio_interface, only: recenter_coords
+      use constants_mod, only: bohr
+      use garcha_mod, only: rqm
+      integer, intent(in) :: unit
+      logical, intent(in) :: first
+      integer :: count,z,i,stat
+      character(1024) :: line
+      read(unit,*,iostat=stat) count
+      if (stat/=0) error stop "missing spherical XYZ frame"
+      if (count/=natom) error stop "spherical XYZ atom count changed"
+      read(unit,'(a)',iostat=stat) line
+      if (stat/=0) error stop "missing spherical XYZ comment"
+      do i=1,natom
+         read(unit,'(a)',iostat=stat) line
+         if (stat/=0) error stop "missing spherical XYZ coordinates"
+         read(line,*,iostat=stat) z,rqm(i,:)
+         if (stat/=0) error stop "invalid spherical XYZ frame"
+         if (first) iz(i)=z
+         if (z/=iz(i)) error stop "spherical XYZ atom order changed"
+      enddo
+      rqm=rqm/bohr
+      r=rqm
+      call recenter_coords(rqm,r,natom,0)
+   end subroutine
+
+   subroutine iterate(orb,aux,xyz,charges,owner,raw,grad,cache,metric,s,h,enuc,occ,points,weights,mask, &
+                      predict,basis,restart,save_path)
+      type(shell), intent(in) :: aux(:)
+      real(dp), intent(in) :: xyz(:,:),raw(:),charges(:)
+      integer, intent(in) :: owner(:)
+      real(dp), intent(out) :: grad(:,:)
+      real(dp), allocatable :: fit(:)
+      character(*), intent(in) :: basis,restart,save_path
+      logical, intent(in) :: predict
       type(shell), intent(in) :: orb(:)
       type(memo_cache), intent(in) :: cache
       real(dp), intent(in) :: metric(:,:),s(:,:),h(:,:),enuc,points(:,:),weights(:)
@@ -100,17 +176,21 @@ contains
       type(cumat_r) :: xm,ym
       real(dp), allocatable :: x(:,:),c(:,:),coef(:,:),eig(:),p(:,:,:),total(:,:),j(:,:),vx(:,:,:),f(:,:)
       real(dp), allocatable :: ao(:,:,:),rho(:,:,:),dv(:,:,:)
+      real(dp), allocatable :: lowdin(:,:),vectors(:,:)
       real(dp), allocatable :: old_density(:),alpha(:),beta(:),hvec(:)
       logical :: converged,switched,keep_grid,used_pseudo
+      real(dp) :: electrons(2),sz,s2
       real(dp) :: exc,part,ej,energy,previous,gap,next_gap,factor
       integer :: n,i,k,iter,lo,hi,nb,spins,np,first,last,streak(2)
       n=size(s,1)
+      allocate(fit(size(metric,1)))
       spins=merge(2,1,open)
       factor=real(3-spins,dp)
       allocate(old_density(n*(n+1)/2),eig(n),c(n,n),coef(n,n),p(n,n,2),j(n,n),vx(n,n,2),dv(n,n,2))
       x=s
       call diagonalize(x,eig)
       if (minval(eig)<1.d-9) error stop "linearly dependent orbitals"
+      if (predict.or.restart/="".or.save_path/="") vectors=x
       do i=1,n
          x(:,i)=x(:,i)/sqrt(eig(i))
       enddo
@@ -121,6 +201,18 @@ contains
       allocate(alpha(np),beta(np),hvec(np))
       call sprepack("L",n,hvec,h)
       call initial_guess_1e(n,np,occ(1),occ(2),open,hvec,x,old_density,alpha,beta)
+      if (allocated(vectors)) then
+         ! Canonical eigenvectors can rotate between frames. Transport the
+         ! history in the symmetric Lowdin basis, independently of SCF gauge.
+         lowdin=matmul(x,transpose(vectors))
+         if (restart/="") then
+            call checkpoint(restart,basis,n,occ,lowdin,alpha,beta,.true.)
+            old_density=alpha
+            if (open) old_density=alpha+beta
+         else if (predict) then
+            call scf_extrap_predict(n,np,old_density,alpha,beta,open,r,natom,lowdin)
+         endif
+      endif
       if (open) then
          call spunpack_rho("L",n,alpha,c)
          call dens(1)%Sets_data_AO(c)
@@ -130,7 +222,7 @@ contains
          call spunpack_rho("L",n,old_density,c)
          call dens(1)%Sets_data_AO(c)
       endif
-      deallocate(alpha,beta,hvec)
+      deallocate(hvec)
       call converger_init(n,open)
       ! initial_guess_1e returns doubled off-diagonals. Seed convergence
       ! with the raw total density, as in the original spherical driver.
@@ -145,7 +237,10 @@ contains
       keep_grid=32_8*n*size(weights)<=256_8*1024**2
       allocate(ao(merge(size(weights),nb,keep_grid),n,0:3),rho(4,nb,2))
       if (keep_grid) call grid_values(orb,points,ao,mask)
-      do iter=1,nmax
+      switched=.false.
+      iter=0
+      converged=.false.
+      do while (scf_next_iteration(iter,converged))
          p(:,:,1)=dens(1)%data_AO/factor
          if (open) then
             p(:,:,2)=dens(2)%data_AO
@@ -153,7 +248,7 @@ contains
             p(:,:,2)=p(:,:,1)
          endif
          total=sum(p,dim=3)
-         call packed_j(cache,total,metric,j,ej)
+         call packed_j(cache,total,metric,j,ej,fit)
          exc=0
          vx=0
          do lo=1,size(weights),nb
@@ -187,14 +282,99 @@ contains
          total=dens(1)%data_AO
          if (open) total=total+dens(2)%data_AO
          call scf_accept_density(old_density,total,previous,energy,iter,converged,open,switched)
-         if (iter>1.and.converged) exit
+         if (iter==1) converged=.false.
          previous=energy
          gap=next_gap
       enddo
       call converger_finalise()
       call xm%destroy()
       call ym%destroy()
-      if (iter>nmax) error stop "spherical SCF did not converge"
+      if (.not.converged) error stop "spherical SCF did not converge"
+      if (writeforces) then
+         if (any(maxval(abs(metric),dim=1)==0)) error stop "spherical gradient requires full metric rank"
+         call spherical_gradient(orb,aux,xyz,iz,charges,p,h,j,vx,fit,cache%limits(2),points,weights,owner,raw,grad)
+      endif
+      electrons=sum(dens(1)%data_AO*s)/factor
+      s2=0
+      if (open) then
+         electrons(2)=sum(dens(2)%data_AO*s)
+         sz=0.5_dp*(occ(1)-occ(2))
+         s2=sz*(sz+1)+occ(2)-sum(matmul(dens(1)%data_AO,s)*matmul(s,dens(2)%data_AO))
+      endif
+      if (.not.all(ieee_is_finite([electrons,s2])).or.maxval(abs(electrons-occ))>1.d-6) &
+         error stop "invalid spherical spin populations"
+      print '(a,3f19.10)',"Spherical Nalpha Nbeta S2 ",electrons,s2
+      if (predict.or.save_path/="") then
+         ! The extrapolator expects doubled off-diagonals in packed AO input.
+         do k=1,spins
+            c=dens(k)%data_AO+transpose(dens(k)%data_AO)
+            do i=1,n
+               c(i,i)=dens(k)%data_AO(i,i)
+            enddo
+            if (k==1) then
+               call sprepack("L",n,alpha,c)
+            else
+               call sprepack("L",n,beta,c)
+            endif
+         enddo
+         old_density=alpha
+         if (open) old_density=alpha+beta
+         lowdin=matmul(s,lowdin)
+         if (save_path/="") call checkpoint(save_path,basis,n,occ,lowdin,alpha,beta,.false.)
+         if (predict) call scf_extrap_store(n,np,old_density,alpha,beta,open,r,natom,lowdin)
+      endif
       print '(a,f24.12)',"Spherical PBE energy (Eh) ",energy
+   end subroutine
+
+   ! Store a single converged guess in symmetric Lowdin coordinates.
+   ! A native stream keeps this format distinct from Cartesian restarts.
+   subroutine checkpoint(path,basis,n,occ,transform,alpha,beta,loading)
+      character(*), intent(in) :: path,basis
+      integer, intent(in) :: n,occ(2)
+      logical, intent(in) :: loading
+      real(dp), intent(in) :: transform(:,:)
+      real(dp), intent(inout) :: alpha(:),beta(:)
+      character(:), allocatable :: source,saved
+      character(8), parameter :: version="LIOSPH01"
+      character(8) :: tag
+      integer :: u,stat,bytes,header(6),expected(6),atoms(natom),np,k,i,channels
+      real(dp), allocatable :: packed(:,:)
+      real(dp) :: trace
+      inquire(file=basis,size=bytes)
+      if (bytes<1.or.bytes>64*1024**2) error stop "invalid checkpoint basis size"
+      allocate(character(bytes) :: source,saved)
+      open(newunit=u,file=basis,status="old",access="stream",form="unformatted",action="read")
+      read(u) source
+      close(u)
+      np=size(alpha)
+      channels=merge(2,1,open)
+      expected=[natom,n,occ,channels,bytes]
+      allocate(packed(np,channels))
+      if (loading) then
+         open(newunit=u,file=path,status="old",access="stream",form="unformatted",action="read")
+         read(u,iostat=stat) tag,header
+         if (stat/=0) error stop "invalid spherical checkpoint"
+         if (tag/=version.or.any(header/=expected)) error stop "incompatible spherical checkpoint"
+         read(u,iostat=stat) atoms,saved,packed
+         if (stat/=0) error stop "truncated spherical checkpoint"
+         close(u)
+         if (any(atoms/=iz).or.saved/=source) error stop "checkpoint atom order or basis changed"
+         if (.not.all(ieee_is_finite(packed))) error stop "nonfinite checkpoint density"
+         do k=1,channels
+            trace=0
+            do i=1,n
+               trace=trace+packed(i+(2*n-i)*(i-1)/2,k)
+            enddo
+            if (abs(trace-merge(occ(k),sum(occ),open))>1.d-6) error stop "invalid checkpoint occupation"
+         enddo
+         call lowdin_vec_to_ao_vec(n,np,packed(:,1),transform,alpha)
+         if (open) call lowdin_vec_to_ao_vec(n,np,packed(:,2),transform,beta)
+      else
+         call ao_vec_to_lowdin_vec(n,np,alpha,transform,packed(:,1))
+         if (open) call ao_vec_to_lowdin_vec(n,np,beta,transform,packed(:,2))
+         open(newunit=u,file=path,status="new",access="stream",form="unformatted",action="write")
+         write(u) version,expected,iz,source,packed
+         close(u)
+      endif
    end subroutine
 end module

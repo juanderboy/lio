@@ -38,7 +38,7 @@ pure subroutine primitive_pair(a,b,alpha,beta,pa,pb,sites,charges,nnuc,block)
    real(dp) :: p,center(3),prefactor,volume,s(3),t(3),w
    integer :: la,lb,n,i,j,k,u,v,x,y,z,limit(3)
 
-   la = sum(pa(:,1))
+   la = maxval(sum(pa,dim=1))
    lb = sum(pb(:,1))
    n = la+lb
    p = alpha+beta
@@ -81,7 +81,8 @@ end subroutine
 ! first, followed by external point charges. Both potentials include the
 ! electron sign. No nuclear repulsion, ECP or charge-charge energy is added.
 ! Each contraction occupies consecutive components in F1.3a order.
-pure subroutine one_electron_block(left,right,a,b,sites,charges,nnuc,spherical,block,status)
+pure subroutine one_electron_block(left,right,a,b,sites,charges,nnuc,spherical,block,status,axis)
+   integer, optional, intent(in) :: axis
    type(contracted_shell), intent(in) :: left,right
    real(dp), intent(in) :: a(3),b(3),sites(:,:),charges(:)
    integer, intent(in) :: nnuc
@@ -90,7 +91,9 @@ pure subroutine one_electron_block(left,right,a,b,sites,charges,nnuc,spherical,b
    integer, intent(out) :: status
    integer, allocatable :: pa(:,:),pb(:,:)
    real(dp), allocatable :: ca(:,:),cb(:,:),ta(:,:),tb(:,:),pair(:,:,:),cart(:,:,:)
-   integer :: i,j,u,v,nl,nr,lo,ro,op
+   integer, allocatable :: raised(:,:),lowered(:,:)
+   real(dp), allocatable :: low(:,:,:)
+   integer :: k,i,j,u,v,nl,nr,lo,ro,op
 
    status = 1
    if (size(sites,1) /= 3 .or. size(sites,2) /= size(charges)) return
@@ -106,10 +109,31 @@ pure subroutine one_electron_block(left,right,a,b,sites,charges,nnuc,spherical,b
    nl = size(pa,2)
    nr = size(pb,2)
    allocate(pair(nl,nr,4),cart(nl*size(ca,2),nr*size(cb,2),4))
+   if (present(axis)) then
+      if (axis<1.or.axis>3) then
+         status=1
+         return
+      endif
+      raised=pa
+      lowered=pa
+      raised(axis,:)=pa(axis,:)+1
+      lowered(axis,:)=max(0,pa(axis,:)-1)
+      allocate(low(nl,nr,4))
+   endif
    cart = 0
    do j = 1,size(cb,1)
       do i = 1,size(ca,1)
-         call primitive_pair(a,b,left%exponents(i),right%exponents(j),pa,pb,sites,charges,nnuc,pair)
+         if (present(axis)) then
+            ! Differentiate the primitive before contraction. Retain the
+            ! original normalization and harmonic transform for both terms.
+            call primitive_pair(a,b,left%exponents(i),right%exponents(j),raised,pb,sites,charges,nnuc,pair)
+            call primitive_pair(a,b,left%exponents(i),right%exponents(j),lowered,pb,sites,charges,nnuc,low)
+            do k=1,nl
+               pair(k,:,:)=2*left%exponents(i)*pair(k,:,:)-pa(axis,k)*low(k,:,:)
+            enddo
+         else
+            call primitive_pair(a,b,left%exponents(i),right%exponents(j),pa,pb,sites,charges,nnuc,pair)
+         endif
          do v = 1,size(cb,2)
             ro = (v-1)*nr
             do u = 1,size(ca,2)

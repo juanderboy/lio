@@ -47,9 +47,12 @@ def check(solo, reference, name, atoms, spin, basis, unrestricted=False, charge=
         cmd = [solo, "-spherical", "-i", "lio.in", "-c", "geom.xyz", "-b", "basis"]
         output = subprocess.check_output(cmd, cwd=folder, text=True)
         energy = float(output.split("Spherical PBE energy (Eh)")[1].split()[0])
-        print(name, energy, flush=True)
+        stats = output.split("Spherical Nalpha Nbeta S2 ")[1].splitlines()[0]
+        alpha, beta, s2 = map(float, stats.split())
+        np.testing.assert_allclose([alpha, beta], mol.nelec, atol=1e-6, rtol=0)
+        print(name, energy, "S2", s2, flush=True)
         if name == "water":
-            for extra in ("writeforces=.true.", "nsol=1", "nunp=1", "nmax=2", "iexch=1"):
+            for extra in ("writeforces=.true.,shell_screen=.true.", "nsol=1,shell_frames=2", "nunp=1", "nmax=2", "iexch=1"):
                 inp.write_text(f"&lio {options}, {extra} /\n")
                 trial = subprocess.run(cmd, cwd=folder, capture_output=True)
                 assert trial.returncode and b"Spherical PBE energy" not in trial.stdout
@@ -66,6 +69,9 @@ def check(solo, reference, name, atoms, spin, basis, unrestricted=False, charge=
         mf.kernel(dm0=dm)
         assert mf.converged
         print(name, "PySCF", mf.e_tot, "delta (Eh)", energy-mf.e_tot, flush=True)
+        reference_s2 = mf.spin_square()[0]
+        print(name, "PySCF S2", reference_s2, flush=True)
+        np.testing.assert_allclose(s2, reference_s2, atol=1e-4, rtol=0)
         np.testing.assert_allclose(energy, mf.e_tot, atol=1e-5, rtol=0)
 
 

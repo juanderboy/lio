@@ -5,8 +5,8 @@ grid and supplied initial spin densities. It uses the LIO shell reader, one-elec
 density-fitting libraries, and the internal open-spin PBE derivatives for both
 singlets and open shells. The native solver builds its own Fock matrices,
 diagonalizes them and applies commutator DIIS. The optional LIOsolo integration below uses the production
-converger instead. Sander, ECPs, forces, CUDA and dynamics are outside this
-single-point implementation.
+converger and supports analytic energy gradients on the full native grid.
+Sander, ECPs, CUDA and nuclear dynamics remain outside this implementation.
 
 ## Opt-in spherical LIOsolo single points
 
@@ -17,6 +17,9 @@ make -j4 liosolo cpu=1 cuda=0 precision=1 spherical=1
 make -C liosolo/shell_pbe
 export LIOHOME=$PWD OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
 python3 test/check_spherical_liosolo.py liosolo/liosolo liosolo/shell_pbe/shell_pbe
+python3 test/check_scf_frames.py
+python3 test/check_shell_gradient.py
+python3 test/check_shell_gradient.py --feoh
 ```
 
 For a calculation, use short local input and coordinate names (20 characters
@@ -40,13 +43,72 @@ For neutral sextet FeOH, an example lio.in is
 ```
 
 Use atomic numbers and Cartesian coordinates in angstrom. Only PBE
-(iexch=9), grid 3/3, all-electron isolated molecules and zero dynamics
-steps are supported. Keep nsol=0 and writeforces=.false. The optional
+(iexch=9), grid 3/3, all-electron molecules and zero dynamics
+steps are supported. The optional
 &lionml group accepts ndyn_steps=0 and edyn_steps=0. Omit -spherical
 to run the standard driver. The spherical route uses its own restricted
 namelist and SCF loop. It shares the one-electron guess, MEMO contractions,
 DIIS, operator diagonalization, density construction and convergence check
-with LIO. It does not read Cartesian restarts or run density prediction.
+with LIO. Both drivers accept convergence on the last permitted iteration.
+The optional Cartesian linear search retains its separate extension of the
+iteration budget. Spherical output includes the final alpha and beta
+populations and determinant expectation value of S².
+
+### Analytic gradients and external charges
+
+Use `writeforces=.true.` with `shell_screen=.false.` and a full-rank
+auxiliary metric. The LIOsolo file `forces` contains the **energy gradient**
+dE/dR in Eh/bohr. Negate it to obtain physical forces. Each converged frame
+writes one block with the one-based index and three Cartesian components
+per site. The first block replaces any previous file. Check that the run
+finished successfully before using the output.
+
+For a single frame, set `nsol` to the number of external point charges.
+Append that many lines to the QM coordinate records, each containing charge
+in elementary charge units followed by x, y and z in angstrom. Use the
+headerless format. The output follows input order, QM nuclei first. The
+energy includes electron–site and nucleus–site interactions. Site–site
+interactions and classical force-field terms are excluded.
+
+The gradient includes nuclear repulsion, kinetic and electrostatic terms,
+the energy-weighted overlap term, both RI-J integral and metric derivatives,
+and the discrete PBE response of basis functions, moving points and normalized
+Becke weights. The RI-J derivative uses the selected primitive pairs at the
+current geometry. It does not differentiate threshold crossings or floating
+point rounding. For numerical checks set `rmaxs=24,rmax=24` to keep retained
+integrals in double precision and compare two displacement sizes. The test
+also covers the default mixed MEMO tables on water. This CPU reference
+recomputes derivative blocks and targets small systems.
+
+To check individual integral derivatives from s through g after building,
+run the following commands from the root with the LIO libraries active.
+
+```sh
+source liohome.sh
+gfortran -Ilioamber/obj test/test_shell_derivatives.f90 -Llioamber -llio-g2g -o "${TMPDIR:-/tmp}/test_shell_derivatives"
+"${TMPDIR:-/tmp}/test_shell_derivatives"
+```
+
+### Successive geometries and restart guesses
+
+Set `shell_frames=6` in `&lio` to process six consecutive XYZ frames from
+the coordinate file. Each frame needs an atom count, a comment line and
+one line per atom with atomic number and three coordinates in angstrom.
+Keep the same atom order throughout. The default of one frame also accepts
+the original headerless format. For multiple frames, LIO rebuilds the grid
+and integrals at each geometry and uses up to four converged densities for
+ASPC prediction in the symmetric Löwdin basis. These are energy and optional gradient evaluations
+at supplied coordinates. No nuclear propagation is performed.
+
+Set `shell_save="last.bin"` to create a new file after the final frame
+converges. Use `shell_restart="last.bin"` in a later run to initialize its
+first frame. Choose a different output name when saving again. The file
+stores one density per spin channel for unrestricted calculations or the
+total density for restricted calculations. It does not restore DIIS or the
+full ASPC history. Use the same native binary representation, atom order,
+spin occupations and byte-identical basis file. The reader checks the
+atomic numbers in sequence, so a permutation of identical atoms cannot be
+detected. Cartesian restart files are incompatible.
 
 The default evaluates all AO values on the native grid. shell_screen=.true.
 enables experimental spatial selection. On mixed-basis FeOH the selected
