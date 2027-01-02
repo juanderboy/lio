@@ -1,0 +1,63 @@
+! Export the CPU shell convention and a dense, unscreened level-3 water grid.
+program reference
+   use shell_model, only: dp,shell,enumerate,native_grid,grid_values
+   use basis_subs, only: molecular_shells,inspect_basis,normalized_contractions,cartesian_powers,cartesian_to_spherical
+   use iso_c_binding, only: c_signed_char
+   use omp_lib, only: omp_get_wtime
+   implicit none
+   type(molecular_shells) :: model
+   type(shell), allocatable :: orb(:)
+   integer(c_signed_char), allocatable :: mask(:,:)
+   real(dp), allocatable :: grid(:,:),weights(:),pts(:,:),ao(:,:,:),h(:,:,:,:),coef(:,:),tr(:,:)
+   integer, allocatable :: powers(:,:)
+   real(dp) :: xyz(3,3),t
+   integer :: z(3),i,j,k,u,n,ng,na,stat,f,l,rep
+   do i=1,3
+      read(*,*) z(i),xyz(:,i)
+   enddo
+   xyz=xyz/0.529177210903_dp
+   call inspect_basis("basis","",.false.,z,model,stat)
+   if (stat/=0) error stop "basis"
+   call enumerate(model%orbital,z,xyz,orb)
+   call native_grid(orb,z,xyz,.false.,grid,weights,mask,ng)
+   ! Add exact centers, near-center displacements, axes and an irregular tail.
+   n=ng+31
+   na=model%orbital%nsph
+   allocate(pts(3,n),ao(n,na,0:3),h(n,na,3,3))
+   pts(:,:ng)=grid(:,:ng)
+   k=ng
+   do i=1,3
+      k=k+1
+      pts(:,k)=xyz(:,i)
+      do j=1,3
+         do u=1,3
+            k=k+1
+            pts(:,k)=xyz(:,i)
+            pts(j,k)=pts(j,k)+merge(1.d-10,real(2*u-5,dp)*0.35_dp,u==1)
+         enddo
+      enddo
+   enddo
+   pts(:,n)=[0.17_dp,-0.31_dp,1.23_dp]
+   open(newunit=f,file="input.bin",access="stream",form="unformatted",status="replace")
+   write(f) n,na,size(orb),pts
+   do i=1,size(orb)
+      associate (s=>orb(i))
+         l=s%basis%l
+         call normalized_contractions(s%basis,coef,stat)
+         if (stat/=0.or.l>3) error stop "expected normalized s-f shell"
+         tr=cartesian_to_spherical(l)
+         powers=cartesian_powers(l)
+         write(f) l,s%first-1,size(coef,1),size(coef,2),s%center,s%basis%exponents,coef,powers,tr
+      end associate
+   enddo
+   close(f)
+   print *, "points, AOs, shells",n,na,size(orb)
+   do rep=0,3
+      t=omp_get_wtime()
+      call grid_values(orb,pts,ao,mask,h)
+      print *, "CPU ms",1000*(omp_get_wtime()-t)
+   enddo
+   open(newunit=f,file="cpu.bin",access="stream",form="unformatted",status="replace")
+   write(f) ao,h(:,:,1,1),h(:,:,1,2),h(:,:,1,3),h(:,:,2,2),h(:,:,2,3),h(:,:,3,3)
+   close(f)
+end program
