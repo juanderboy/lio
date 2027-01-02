@@ -144,3 +144,45 @@ are matrix-element checks at fixed density, independent of SCF convergence.
 The probe checks repeated passes with and without projection downloads.
 All three cache settings must give identical packed bytes on the same device.
 Times now include matrix assembly and the final synchronization.
+
+## F1.6f: explicit PBE gradient at fixed density
+
+Use the environment and optional SH57_DIR described above. Run from an empty
+scratch directory. The script first runs the density and matrix regression.
+
+```sh
+CPU=/path/to/cpu/build ARCH=120 bash /path/to/lio/test/spherical_cuda/run_gradient.sh
+```
+
+The reference compiles the current shell_gradient module in scratch and
+calls its xc_gradient routine on the same local tiles and 512-point chunks
+as the CPU driver. It exports the zero-based AO centers and Becke radii.
+gradient.bin and gpu_gradient.bin contain two consecutive arrays of three
+doubles per QM atom. The first combines orbital displacement and grid
+translation, the second is the partition-weight response. Their sum is
+the explicit XC derivative dE/dR in hartree/bohr. Physical forces have the
+opposite sign. This stage excludes nuclear, one-electron, RI-J and Pulay
+terms and does not run an SCF or call Sander.
+
+The gradient pass uses F1.6d projections before scratch reuse and skips
+matrix construction. Weighted PBE partials enter the second projection and
+the Hessian response once. A shared spin projection contributes twice for
+equal densities. The historical moving-grid reduction and Becke kernels
+use all QM centers, including those without active orbitals in a tile.
+Site pairs are prepared once per geometry. Deferred batches of up to 16384
+points reuse the projection workspace after the last tile. Empty tiles
+leave zeros in the energy buffer. The optional direct mode processes the
+weight response immediately on each tile.
+
+The checker compares both terms and their sum component by component,
+tests translation invariance and compares cache modes and direct evaluation.
+Atomic reductions can change the last bits. A central difference displaces
+one coordinate by +/- 1e-4 bohr, rebuilding the integration grid without
+changing density coefficients. Small systems use the largest CPU component
+and SH57 uses the largest Fe component. Limits are 2e-6 hartree/bohr for
+the analytical and numerical comparisons, 1e-10 for translation and cache
+agreement. For a single instrumented pass from a case directory run
+`compute-sanitizer --tool memcheck --error-exitcode 2 ../gradient 1 once`.
+The normal warm time is a median of five passes with a final synchronization.
+It includes density, uncached orbitals and gradient evaluation. Explicit
+bytes exclude the CUDA context and library workspaces.

@@ -11,7 +11,7 @@ module shell_gradient
    use omp_lib, only: omp_get_wtime,omp_in_parallel
    implicit none
    private
-   public :: spherical_gradient
+   public :: spherical_gradient, xc_gradient, becke_geometry, becke_pair
    real(dp), parameter :: pi=acos(-1._dp)
    integer, parameter :: site_block=64
    type becke_pair
@@ -374,7 +374,8 @@ contains
       if (.not.all(ieee_is_finite(grad))) error stop "nonfinite spherical gradient"
    end subroutine
 
-   subroutine xc_gradient(orb,xyz,geometry,p,points,weights,owner,raw,grad)
+   subroutine xc_gradient(orb,xyz,geometry,p,points,weights,owner,raw,grad,partition_grad)
+      real(dp), optional, intent(inout) :: partition_grad(:,:)
       type(shell), intent(in) :: orb(:)
       type(becke_pair), intent(in) :: geometry(:,:)
       integer, intent(in) :: owner(:)
@@ -427,6 +428,7 @@ contains
          call weight_gradient(xyz,geometry,points(:,i),owner(i),raw(i)*local(i),weight_grad)
       enddo
       !$omp end parallel do
+      if (present(partition_grad)) partition_grad=partition_grad+weight_grad
       grad(:,:size(geometry,1))=grad(:,:size(geometry,1))+weight_grad
    end subroutine
 

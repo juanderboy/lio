@@ -2,14 +2,6 @@
 #include "cuda/spherical_matrix.cuh"
 #include <cub/device/device_reduce.cuh>
 
-template<class T> struct Work {
-    T *ptr;
-    size_t bytes;
-    explicit Work(size_t count):bytes(count*sizeof(T)){CHECK(cudaMalloc(&ptr,bytes));}
-    Work(const Work&)=delete;
-    ~Work(){CHECK(cudaFree(ptr));}
-};
-
 int main(int argc,char **argv) {
     require(argc==2);
     Fixture h("input.bin");

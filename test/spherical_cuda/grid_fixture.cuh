@@ -51,3 +51,11 @@ struct GridFixture {
         require(first==n && fgetc(f)==EOF);fclose(f);
     }
 };
+
+template<class T> struct Work {
+    T *ptr;
+    size_t bytes;
+    explicit Work(size_t count):bytes(count*sizeof(T)){CHECK(cudaMalloc(&ptr,bytes));}
+    Work(const Work&)=delete;
+    ~Work(){CHECK(cudaFree(ptr));}
+};
