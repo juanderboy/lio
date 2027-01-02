@@ -1,5 +1,5 @@
 #include "grid_fixture.cuh"
-#include "cuda/spherical_density.cuh"
+#include "cuda/spherical_matrix.cuh"
 #include <cub/device/device_reduce.cuh>
 
 template<class T> struct Work {
@@ -47,6 +47,17 @@ int main(int argc,char **argv) {
         peak=std::max(peak,tile.bytes());
     }
     Work<float> scratch(work);
+    std::vector<unsigned> rows,cols;
+    unsigned width=0;
+    for (const auto &b:active) width=std::max(width,unsigned(b.width));
+    for (unsigned j=0;j<width;j++) for(unsigned i=0;i<=j;i++) {
+        rows.push_back(i);
+        cols.push_back(j);
+    }
+    Device<unsigned> row(rows),col(cols);
+    Work<unsigned> bigs(rows.size());
+    Triangle triangle{row.ptr,col.ptr,bigs.ptr};
+    Work<double> packed(nao*(nao+1)/2*(same?1:2));
     Work<double> output(17*n),weighted(n),energy(1);
     size_t len=0;
     CHECK(cub::DeviceReduce::Sum(nullptr,len,weighted.ptr,energy.ptr,int(n)));
@@ -56,7 +67,8 @@ int main(int argc,char **argv) {
     CHECK(cudaMemset(weighted.ptr,0,weighted.bytes));
     const size_t fixed=points.bytes+shells.bytes+prim.bytes+terms.bytes+offsets.bytes+
         local.bytes+columns.bytes+owner.bytes+w.bytes+r.bytes+matrix.bytes+scratch.bytes+
-        output.bytes+weighted.bytes+energy.bytes+temp.bytes;
+        output.bytes+weighted.bytes+energy.bytes+temp.bytes+
+        row.bytes+col.bytes+bigs.bytes+packed.bytes;
     const int policy=std::stoi(argv[1]);
     require(policy==0 || policy==1 || policy==2);
     GlobalMemoryPool::init(policy? -2.:0.,policy==1?need/2:need,
@@ -69,11 +81,13 @@ int main(int argc,char **argv) {
         for(size_t i=0;i<active.size();i++) saved+=cache.resident(i);
         auto pass=[&](FILE *samples=nullptr){
             const auto begin=std::chrono::steady_clock::now();
+            CHECK(cudaMemsetAsync(packed.ptr,0,packed.bytes));
             size_t group=0;
             for(int i=0;i<g.nt;i++) {
                 const auto &b=g.tiles[i];
                 if (!b.width) continue;
-                evaluate_density(handle,b,cache.get(group++),w.ptr+b.first,columns.ptr+start[i],
+                const float *ao=cache.get(group++);
+                evaluate_density(handle,b,ao,w.ptr+b.first,columns.ptr+start[i],
                     h.nao,matrix.ptr,same,scratch.ptr,output.ptr+size_t(17)*b.first,
                     weighted.ptr+b.first);
                 if (samples) {
@@ -88,6 +102,8 @@ int main(int argc,char **argv) {
                         require(fwrite(sample,sizeof(float),3,samples)==3);
                     }
                 }
+                accumulate_xc(handle,b,ao,output.ptr+size_t(17)*b.first+8*b.count,
+                    columns.ptr+start[i],h.nao,same,scratch.ptr,triangle,packed.ptr);
             }
             CHECK(cub::DeviceReduce::Sum(temp.ptr,len,weighted.ptr,energy.ptr,int(n)));
             CHECK(cudaDeviceSynchronize());
@@ -97,10 +113,19 @@ int main(int argc,char **argv) {
         std::vector<double> times;
         for(int rep=0;rep<5;rep++) times.push_back(pass());
         std::sort(times.begin(),times.end());
+        // Check that reusing scratch and resetting the accumulator are
+        // independent of the optional projection download.
+        std::vector<double> timed(packed.bytes/sizeof(double));
+        CHECK(cudaMemcpy(timed.data(),packed.ptr,packed.bytes,cudaMemcpyDeviceToHost));
         FILE *samples=fopen("gpu_projected.bin","wb");require(samples);
         pass(samples);
         require(fclose(samples)==0);
         require(cache.evaluations()==active.size()+6*(active.size()-saved));
+        std::vector<double> vxc(packed.bytes/sizeof(double));
+        CHECK(cudaMemcpy(vxc.data(),packed.ptr,packed.bytes,cudaMemcpyDeviceToHost));
+        require(timed==vxc);
+        f=fopen("gpu_vxc.bin","wb");require(f);
+        require(fwrite(vxc.data(),sizeof(double),vxc.size(),f)==vxc.size() && fclose(f)==0);
         double exc;
         CHECK(cudaMemcpy(&exc,energy.ptr,sizeof(double),cudaMemcpyDeviceToHost));
         std::vector<double> result(17*n);

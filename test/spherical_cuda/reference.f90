@@ -104,10 +104,11 @@ contains
       type(shell), allocatable :: subset(:)
       integer(c_signed_char) :: empty(0,0)
       real(dp), allocatable :: p(:,:,:),rho(:,:,:),partials(:,:,:),energy(:),values(:,:,:),local_p(:,:,:)
-      real(dp), allocatable :: projection(:,:,:)
+      real(dp), allocatable :: projection(:,:,:),vxc(:,:,:),dv(:,:,:)
       integer :: b,m,np,unit,proj
       real(dp) :: part,total,start,elapsed
-      allocate(p(na,na,2))
+      allocate(p(na,na,2),vxc(na,na,2))
+      vxc=0
       open(newunit=unit,file="density.bin",access="stream",form="unformatted",status="old")
       read(unit) p
       close(unit)
@@ -127,19 +128,27 @@ contains
             allocate(values(np,m,0:3),rho(4,np,2),partials(4,np,2),energy(np))
             call grid_values(subset,pts(:,tile%lo:tile%hi),values,empty)
             local_p=p(tile%ao,tile%ao,:)
-            allocate(projection(np,m,2))
+            allocate(projection(np,m,2),dv(m,m,2))
             start=omp_get_wtime()
-            call xc(values,weights(tile%lo:tile%hi),local_p,rho,part, &
+            call xc(values,weights(tile%lo:tile%hi),local_p,rho,part,dv, &
                     partials=partials,local=energy,projected=projection)
+            do j=1,m
+               do i=1,m
+                  vxc(tile%ao(i),tile%ao(j),:)=vxc(tile%ao(i),tile%ao(j),:)+dv(i,j,:)
+               enddo
+            enddo
             elapsed=elapsed+omp_get_wtime()-start
             total=total+part
             write(unit) rho,partials,energy
             write(proj) projection([1,1+np/2,np],:,:)
-            deallocate(values,rho,partials,energy,projection)
+            deallocate(values,rho,partials,energy,projection,dv)
          end associate
       enddo
       close(unit)
       close(proj)
+      open(newunit=unit,file="vxc.bin",access="stream",form="unformatted",status="replace")
+      write(unit) vxc
+      close(unit)
       print *, "CPU XC energy and seconds",total,elapsed
    end subroutine
 end program

@@ -114,4 +114,33 @@ including any AO rebuilds and the final synchronization. It excludes setup,
 copies for validation and the additional projection check. Explicit device
 bytes exclude runtime and library workspaces. For memory checks, run
 `compute-sanitizer --tool memcheck --error-exitcode 2 ../density 1`
-inside a generated case. No XC matrix or force is assembled in this test.
+inside a generated case. The same pass now also builds the XC matrix as described below. No forces are assembled.
+
+## F1.6e: spin-resolved XC matrix
+
+The run_density.sh regression also compares the XC matrices for these same
+fixed input densities. The Fortran reference calls shell_solver::xc and
+accumulates both spin matrices in tile order. The CUDA implementation uses
+the CPU variational form of PBE. Each local column is weighted by half the
+density partial times the orbital plus the dot product of the three gradient
+partials and the orbital gradient. All partials already include grid weights.
+The two spin blocks share one transposed cuBLAS product. The upper triangle
+of M + transpose(M) is scattered by the historical gpu_scatter_rmm kernels
+into a double buffer cleared once per pass. This includes doubling the
+diagonal. Equal input spin matrices require one packed block.
+
+The local product and weighted columns overwrite the density workspace
+after its last use. A shared prefix of local row/column pairs covers all
+tile sizes. The packed global locations are computed during symmetrization
+from the resident AO map, avoiding per-tile quadratic index storage.
+The former scalar factor kernels alone cannot represent gradient partials.
+
+vxc.bin holds two full Fortran double matrices. gpu_vxc.bin holds the upper
+triangles by row in LIO order, alpha before beta. check_density.py tests all
+independent entries against CPU, exact closed-spin equality, and the symmetry
+of the reference. Empirical mixed-precision regression bounds are 2e-6 hartree
+maximum absolute error and 5e-8 hartree RMS per packed spin block. These
+are matrix-element checks at fixed density, independent of SCF convergence.
+The probe checks repeated passes with and without projection downloads.
+All three cache settings must give identical packed bytes on the same device.
+Times now include matrix assembly and the final synchronization.

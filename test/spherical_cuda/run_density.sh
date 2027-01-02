@@ -45,9 +45,11 @@ for system in "${cases[@]}"; do
             ../density "$policy" | tee "gpu_$policy.log"
             if [ "$policy" = 2 ]; then
                 python3 "$SRC/check_density.py" | tee check.log
+                cp gpu_vxc.bin default_vxc.bin
                 cp gpu.bin default.bin
                 cp gpu_projected.bin default_proj.bin
             else
+                cmp default_vxc.bin gpu_vxc.bin
                 cmp default.bin gpu.bin
                 cmp default_proj.bin gpu_projected.bin
             fi

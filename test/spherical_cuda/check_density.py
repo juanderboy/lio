@@ -57,3 +57,25 @@ compare("F", a[-1], b[-1], 3e-6)
 print("Exc CPU GPU delta", a[-1] @ weights, gpu[-1], gpu[-1]-a[-1] @ weights)
 np.testing.assert_allclose(b[-1] @ weights, gpu[-1], atol=1e-10, rtol=0)
 np.testing.assert_allclose(a[-1] @ weights, gpu[-1], atol=3e-6, rtol=0)
+
+# CPU writes two full Fortran matrices. The historical CUDA scatter packs
+# the upper triangle by row and shares it only for identical input spins.
+nao = int(np.fromfile("input.bin", "i4", 2)[1])
+p = np.fromfile("density.bin", "f8").reshape(2, nao, nao)
+v = np.fromfile("vxc.bin", "f8").reshape(2, nao, nao)
+np.testing.assert_array_equal(v, v.transpose(0, 2, 1))
+same = np.array_equal(p[0], p[1])
+i, j = np.triu_indices(nao)
+packed = np.fromfile("gpu_vxc.bin", "f8").reshape(1 if same else 2, len(i))
+assert np.isfinite(packed).all() and np.isfinite(v).all()
+if same:
+    np.testing.assert_array_equal(v[0], v[1])
+for spin in range(2):
+    ref = v[spin, i, j]
+    val = packed[0 if same else spin]
+    delta = val-ref
+    rms = np.sqrt(np.mean(delta**2))
+    worst = np.argmax(abs(delta))
+    print("Vxc", spin, "max", abs(delta[worst]), "index", i[worst], j[worst],
+          "rms", rms, "trace_delta", np.sum(delta*p[spin, i, j]*np.where(i == j, 1, 2)))
+    assert abs(delta[worst]) < 2e-6 and rms < 5e-8
