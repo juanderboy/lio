@@ -9,7 +9,8 @@ extra=()
 case "$*" in
     "") ;;
     --attraction) extra=("$src/attraction.cu") ;;
-    *) echo "Usage: bash run.sh [--attraction]" >&2; exit 2 ;;
+    --pair-gradient) extra=("$src/attraction.cu" -DSPHERICAL_PAIR_GRADIENT) ;;
+    *) echo "Usage: bash run.sh [--attraction|--pair-gradient]" >&2; exit 2 ;;
 esac
 mkdir base pilot
 git -C "$root" archive HEAD | tar -x -C base
@@ -19,6 +20,9 @@ for tree in base pilot; do
         python3 "$src/overlay.py"
         if [ "${#extra[@]}" -gt 0 ]; then
             python3 "$src/attraction.py"
+            if [ "$1" = --pair-gradient ]; then
+                python3 "$src/pairs.py"
+            fi
         fi
         echo 'LIBS += -L. -lpilot' >>pilot/lioamber/Makefile.options
         nvcc -O3 -std=c++17 -DGPU_KERNELS=1 -DFULL_DOUBLE=0 -Ipilot/g2g \
@@ -42,4 +46,7 @@ if [ "${#extra[@]}" -gt 0 ]; then
     gfortran -O3 -fopenmp -fcheck=all -I"$LIOHOME/lioamber/obj" "$src/check_attraction.f90" \
         -L"$LIOHOME/lioamber" -llio-g2g -o check_attraction
     ./check_attraction
+fi
+if [ "${1:-}" = --pair-gradient ]; then
+    bash "$src/check_pairs.sh"
 fi

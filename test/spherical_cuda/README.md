@@ -247,3 +247,35 @@ the unbatched CPU shell routine with 0, 1, 128 and 129 MM sites. Run
 `compute-sanitizer --tool memcheck --error-exitcode 88 ./check_attraction`
 in the same environment with the pilot libraries on LD_LIBRARY_PATH.
 These checks do not establish agreement of independent QM/MM trajectories.
+
+### Optional spherical pair gradients
+
+Run `ARCH=120 bash "$ROOT/test/spherical_cuda/scf/run.sh" --pair-gradient`
+from an empty scratch directory using the same toolchain. This includes
+the attraction overlay. Normal builds and the two earlier test modes
+keep their original gradient code.
+
+For each lower-triangle shell pair the CPU transforms the converged spin
+density and contracts both center derivatives into Hermite coefficients.
+The GPU evaluates the nuclear and external charge response through f
+orbitals, including the equal and opposite derivative at each site. RI-J
+uses the forward primitive cutoff, a compact product list and the same
+coefficients. Products with orbital angular momenta summing to at most
+four and s/p/d auxiliary functions run on CUDA. The remaining RI terms,
+overlap, kinetic, Pulay and metric derivatives stay on CPU. The existing
+spherical XC gradient is unchanged.
+
+The kernels use staged tiles of 128 sites, separate streams by derivative
+degree, double reductions and a flat three-component output per site.
+The pilot extends the adaptive Coulomb launch heuristic to MM tiles.
+Reserve pair storage before admitting XC cache entries. The host and
+device coefficient buffers scale with primitive count and angular order.
+The test requires native double atomic addition (SM 6.0 or newer).
+
+The extra fixed-state check compares the CPU and CUDA pair contributions
+before metric and XC, including both sides of the 128-site boundary,
+zero charges and a nonzero auxiliary fit. See pairs_base and pairs_pilot
+in the scratch directory. This test omits SCF iteration and uses synthetic
+symmetric spin matrices. To check device accesses run compute-sanitizer
+with --tool memcheck and --error-exitcode 88 on ./check_pairs inside
+pairs_pilot with the pilot libraries on LD_LIBRARY_PATH.

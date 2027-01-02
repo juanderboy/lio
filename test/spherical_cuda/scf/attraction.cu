@@ -184,3 +184,7 @@ extern "C" int attraction_finish(void* token, double* out) {
                  cudaMemcpyDeviceToHost));
   return 0;
 }
+
+#ifdef SPHERICAL_PAIR_GRADIENT
+#include "pair.cuh"
+#endif
