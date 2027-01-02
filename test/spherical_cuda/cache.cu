@@ -1,51 +1,17 @@
-#include "fixture.cuh"
-#include "cuda/spherical_cache.cuh"
-#include <cstring>
-#include <string>
-
-template<class T> struct Device {
-    T *ptr=nullptr;
-    size_t bytes;
-    double upload_ms;
-    Device(const Device&)=delete;
-    explicit Device(const std::vector<T>& host):bytes(host.size()*sizeof(T)) {
-        CHECK(cudaMalloc(&ptr,bytes));
-        auto start=std::chrono::steady_clock::now();
-        CHECK(cudaMemcpy(ptr,host.data(),bytes,cudaMemcpyHostToDevice));
-        CHECK(cudaStreamSynchronize(0));
-        upload_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-        std::vector<T> copy(host.size());
-        CHECK(cudaMemcpy(copy.data(),ptr,bytes,cudaMemcpyDeviceToHost));
-        require(!memcmp(copy.data(),host.data(),bytes));
-    }
-    ~Device(){CHECK(cudaFree(ptr));}
-};
+#include "grid_fixture.cuh"
 
 void run(const std::string &path,int policy) {
     Fixture h((path+"/input.bin").c_str());
-    FILE *f=fopen((path+"/grid.bin").c_str(),"rb");require(f);
-    int n=h.n,nt;
-    read_data(f,&nt,1);require(nt>1 && nt<=n);
-    int aux;
-    uint64_t ri;
-    read_data(f,&aux,1);read_data(f,&ri,1);require(aux>0 && ri>0);
-    // Model two spin densities and Focks, RI metric and three QM forces.
+    GridFixture grid(h,path);
+    const int nt=grid.nt,aux=grid.aux;
+    const auto ri=grid.ri;
+    const auto &weights=grid.weights,&raw=grid.raw;
+    const auto &home=grid.home,&map=grid.map;
+    auto &tiles=grid.tiles;
+    const auto &ids=grid.ids;
+    const int n=h.n;
+    FILE *f;
     const size_t reserve=ri+sizeof(double)*(4ULL*h.nao*h.nao+size_t(aux)*aux+9);
-    std::vector<double> weights(n),raw(n);
-    std::vector<int> home(n),map(nt*h.shells.size(),-1);
-    read_data(f,weights.data(),n);read_data(f,home.data(),n);read_data(f,raw.data(),n);
-    std::vector<TileView> tiles(nt);
-    std::vector<std::vector<int>> ids(nt);
-    int first=0;
-    for(int i=0;i<nt;i++) {
-        TileView &b=tiles[i];
-        read_data(f,&b.first,1);read_data(f,&b.count,1);read_data(f,&b.width,1);
-        require(b.first==first && b.count>0 && b.count<=n-first && b.width>0 && b.width<=h.nao);
-        first+=b.count;
-        ids[i].resize(b.width);read_data(f,ids[i].data(),b.width);
-        map_columns(h.shells,ids[i],map.data()+i*h.shells.size());
-    }
-    require(first==n && fgetc(f)==EOF);fclose(f);
     std::vector<double> ref(size_t(n)*h.nao*10);
     f=fopen((path+"/cpu.bin").c_str(),"rb");require(f);
     read_data(f,ref.data(),ref.size());require(fgetc(f)==EOF);fclose(f);

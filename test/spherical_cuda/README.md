@@ -74,3 +74,44 @@ excluding allocation, verification and download. Hits count subsequent
 passes only. Total bytes are simultaneous explicit allocations including the
 optional launch list. The signed free-memory delta is a driver snapshot,
 sensitive to context initialization, allocation granularity and other clients.
+
+## F1.6d: density and PBE at fixed spin matrices
+
+Run from another empty directory with the dependencies above and cuBLAS:
+
+```sh
+CPU=/path/to/cpu/build ARCH=120 bash /path/to/lio/test/spherical_cuda/run_density.sh
+```
+
+The public cases are water and the S4 radical anion (first QM frame, without
+MM charges). PySCF supplies occupied SAP orbitals in the def2-TZVP spherical
+order without running an SCF. Both backends read the same two spin matrices.
+For an optional DZVP heme check, set SH57_DIR to an absolute directory with
+geometry (atom count, then 57 atomic numbers and Cartesian coordinates in
+angstrom, no comment line) and density.bin (two consecutive symmetric
+560 x 560 native float64 matrices, alpha then beta, in LIO AO order).
+Keep molecular inputs and all generated binaries outside the checkout.
+
+The test follows the Cartesian analytic open_project algorithm. It gathers
+both spin matrices on device, projects the value plane with one SGEMM and
+contracts values and three derivatives in double. Exactly equal spin matrices
+share a projection. The spherical CPU PBE cutoff is used independently of
+AO storage precision. Cartesian callers retain their original cutoff.
+The 17 output planes per tile are two spin densities with their gradients,
+eight weighted first partials and the unweighted local energy per volume.
+The integrated energy is reduced on device. Empty tiles contribute zero.
+
+The checker samples the first, middle and last point of every active AO
+projection. It checks every density, density gradient, weighted partial and
+local energy against shell_solver::xc. Mixed-precision fixture bounds use
+absolute error divided by 1 + abs(reference), with 3e-6 for projections,
+density, gradients and energy density, and 3e-7 for weighted partials.
+Integrated tolerances are 2e-6 electrons per spin and 3e-6 hartree for XC.
+These empirical regression bounds do not set SCF or force tolerances.
+Automatic, half-target and disabled cache outputs must match byte for byte
+on the same build and device. The warm time is the median of five passes
+including any AO rebuilds and the final synchronization. It excludes setup,
+copies for validation and the additional projection check. Explicit device
+bytes exclude runtime and library workspaces. For memory checks, run
+`compute-sanitizer --tool memcheck --error-exitcode 2 ../density 1`
+inside a generated case. No XC matrix or force is assembled in this test.

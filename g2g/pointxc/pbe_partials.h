@@ -31,15 +31,15 @@ __host__ __device__ inline SpinPoint closed_partial(SpinPoint u,double &energy){
   return {2*ds*u.x,2*ds*u.y,2*ds*u.z,dr};
 }
 struct PbeOpen { SpinPoint d[2]; double energy; };
-__host__ __device__ inline PbeOpen open_partials(SpinPoint a,SpinPoint b){
+__host__ __device__ inline PbeOpen open_partials_cutoff(SpinPoint a,SpinPoint b,double cutoff){
   PbeOpen out={};
-  if(a.r<=pbe_min && b.r<=pbe_min)return out;
+  if(a.r<=cutoff && b.r<=cutoff)return out;
   const double pi=3.14159265358979323846f,k0=cbrt(double(29.6088132032680758565f));
   const double ax=-0.73855876638202240588f,uk=0.804f,ul=0.273028573090195f;
   // Exchange spin scaling. Each channel contributes half of Ex[2 rho_s].
   for(int s=0;s<2;s++){
     SpinPoint u=s?b:a;
-    if(2*u.r<=pbe_min)continue;
+    if(2*u.r<=cutoff)continue;
     double q=cbrt(2*u.r),k=k0*q,den=4*k*k*u.r*u.r;
     double t=(u.x*u.x+u.y*u.y+u.z*u.z)/den;
     double p=1+ul*t,fx=1+uk-uk/p,fp=uk*ul/(p*p);
@@ -48,7 +48,7 @@ __host__ __device__ inline PbeOpen open_partials(SpinPoint a,SpinPoint b){
     out.d[s]={c*u.x,c*u.y,c*u.z,ax*q*(4*fx-8*t*fp)/3};
   }
   double r=a.r+b.r;
-  if(r<pbe_min*1e5)return out;
+  if(r<cutoff*1e5)return out;
   const double z=(a.r-b.r)/r,up=1+z,dn=1-z;
   const double z2=z*z,z4=z2*z2,gam=0.5198420997897464,fzz=8/(9*gam);
   double cu=cbrt(up),cd=cbrt(dn),phi=(cu*cu+cd*cd)/2;
@@ -79,5 +79,8 @@ __host__ __device__ inline PbeOpen open_partials(SpinPoint a,SpinPoint b){
     d.r+=common+((s?-1:1)-z)*spin;
   }
   return out;
+}
+__host__ __device__ inline PbeOpen open_partials(SpinPoint a,SpinPoint b){
+  return open_partials_cutoff(a,b,pbe_min);
 }
 }
