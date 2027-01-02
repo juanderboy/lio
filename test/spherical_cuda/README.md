@@ -186,3 +186,35 @@ agreement. For a single instrumented pass from a case directory run
 The normal warm time is a median of five passes with a final synchronization.
 It includes density, uncached orbitals and gradient evaluation. Explicit
 bytes exclude the CUDA context and library workspaces.
+
+## Experimental integrated SCF and total gradient
+
+From an empty scratch directory, run the following with the repository root
+in ROOT and the CUDA toolkit on PATH and the library search path.
+
+```bash
+ARCH=120 bash "$ROOT/test/spherical_cuda/scf/run.sh"
+```
+
+Set ARCH to the target compute capability without a decimal point. The pilot
+was tested on an RTX 5070 with CUDA 13, GNU Fortran, OpenBLAS, GNU time,
+NumPy and PySCF. It archives the local Git HEAD, builds a CPU reference,
+then applies a test-only overlay to a second scratch tree. The overlay
+depends on the current driver layout and GNU Fortran ABI. It is single-context
+and requires local tiles. Normal builds and the source checkout stay unchanged.
+
+The solver retains CPU SAP, CDIIS, restart, ASPC, RI-J, one-electron and
+Pulay terms. The pilot uploads the spherical geometry once per solve,
+reuses the ten-plane orbital cache across iterations, and returns XC energy,
+packed spin matrices and explicit XC derivatives from CUDA. It uses mixed
+precision for XC. Both builds print the effective SCF thresholds.
+
+The check compares isolated water and the S4 radical anion with def2-TZVP,
+then repeated and displaced water frames and independent checkpoint reloads.
+It checks both thresholds at 1e-6, initial guesses, cycle counts, exit modes
+and total gradient components within 2e-6 Eh/bohr. Inspect the reported
+energy differences separately. On the initial system S4 differed by
++2.42e-6 Eh despite matching cycles. This remains under investigation.
+Each case retains out, forces, time and scf_profile.tsv. Process RSS excludes
+device memory. Cold water runs were slower on CUDA. Sander, MM forces,
+device peak memory and cluster portability remain unverified.
