@@ -218,3 +218,32 @@ energy differences separately. On the initial system S4 differed by
 Each case retains out, forces, time and scf_profile.tsv. Process RSS excludes
 device memory. Cold water runs were slower on CUDA. Sander, MM forces,
 device peak memory and cluster portability remain unverified.
+
+### Optional spherical nuclear and MM attraction pilot
+
+Use a new empty directory with the same environment as above.
+
+```bash
+ARCH=120 bash "$ROOT/test/spherical_cuda/scf/run.sh" --attraction
+```
+
+The extra overlay dispatches nuclear and external point-charge attraction
+to CUDA. The historical level-4 path keeps kinetic and overlap integrals
+on the CPU, batches 128 sites in shared memory and assigns a primitive
+pair to each thread. This pilot follows that split. It launches one stream
+per combined angular degree (0 through 6) while the CPU factors the
+auxiliary metric. The Cartesian s/p/d output layout cannot represent the
+spherical f shells, so the GPU returns compact Hermite derivatives in
+double precision. The existing CPU code contracts and transforms them.
+
+This experiment retains every primitive product with a nonzero spherical
+prefactor, matching the current energy and gradient. Applying the historical
+rmax=16 attraction cutoff alone changed the SH57 potential matrix by up
+to 7.88e-4 Eh. Screening for the RI terms is unchanged. The new path is
+limited to the scratch build and leaves the gradient implementation intact.
+
+The extra matrix test includes f functions and checks the operator against
+the unbatched CPU shell routine with 0, 1, 128 and 129 MM sites. Run
+`compute-sanitizer --tool memcheck --error-exitcode 88 ./check_attraction`
+in the same environment with the pilot libraries on LD_LIBRARY_PATH.
+These checks do not establish agreement of independent QM/MM trajectories.

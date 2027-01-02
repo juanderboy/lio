@@ -51,6 +51,9 @@ def run(tree, case, frames):
     log = (path / "out").read_text()
     thresholds = [line.split()[-2:] for line in log.splitlines() if "Effective thresholds" in line]
     np.testing.assert_array_equal(np.asarray(thresholds, float), np.full((len(frames), 2), 1e-6))
+    if tree == "pilot" and "--attraction" in sys.argv[1:]:
+        if log.count("CUDA attraction primitive pairs") != len(frames):
+            raise RuntimeError("Missing CUDA attraction dispatch")
     if log.count("Pilot XC CUDA:") != (len(frames) if tree == "pilot" else 0):
         raise RuntimeError("Unexpected CUDA dispatch")
     if log.count("Spherical cold start") != int(case != "restart") or (
