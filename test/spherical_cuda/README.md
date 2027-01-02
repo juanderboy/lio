@@ -36,3 +36,41 @@ the kernel and transfers separately. Host wall time includes event recording
 and synchronization. Byte counts include all explicit GPU buffers and guard
 regions, excluding runtime context overhead. This dense probe downloads every
 derivative for verification. It is not an end-to-end SCF benchmark.
+
+## F1.6c: resident grid and group cache
+
+Run the complete dense regression and the tiled test from a fresh directory:
+
+```sh
+CPU=/path/to/cpu/build ARCH=120 bash /path/to/lio/test/spherical_cuda/run_cache.sh
+```
+
+The cache test also links the CUDA driver and the real GlobalMemoryPool.
+The CPU reference exports partition_grid tiles, weights, owners, raw weights,
+local AO indices and a mixed RI storage estimate. The test uploads and reads
+back immutable inputs once per frame. It checks each active AO and all ten
+planes against dense CPU results before and after 21 timed warm passes.
+The sequence is water, a 0.01 angstrom displacement of the first H along x,
+then water again. Each geometry owns a new cache. The old cache must be
+destroyed before reinitializing the pool or replacing any input buffer.
+
+Policy 2 uses automatic mode (-2). Policy 1 limits the target to half the
+requested bytes, 0 disables caching and 3 allows one tile. The cap exercises
+logical rejection without exhausting the device. The runtime headroom includes
+one worst-case tile, projected density, Fock, RI and QM gradient storage, plus
+the pool cushion. Reserve OrbitalCache::metadata_bound separately at init.
+The test checks the budget after every teardown.
+
+Group admission uses tryAlloc for the full ten compact float planes. No
+Cartesian vec4 padding or cached transposes are consumed at this stage.
+Resident groups can share a launch. Rejected groups reuse a single buffer.
+Consume its contents on the default stream before the next get(). The caller
+supplies immutable device views and must keep them alive for the partition.
+This test does not run SCF, density contractions, XC or force assembly.
+
+Times are wall milliseconds. Upload includes synchronization per input for
+diagnosis. Cold and warm passes include one final device synchronization,
+excluding allocation, verification and download. Hits count subsequent
+passes only. Total bytes are simultaneous explicit allocations including the
+optional launch list. The signed free-memory delta is a driver snapshot,
+sensitive to context initialization, allocation granularity and other clients.

@@ -1,11 +1,17 @@
 ! Export the CPU shell convention and a dense, unscreened level-3 water grid.
 program reference
-   use shell_model, only: dp,shell,enumerate,native_grid,grid_values
+   use shell_model, only: dp,shell,enumerate,native_grid,grid_values,partition_grid,xc_tile,plan_memo,memo_cache
    use basis_subs, only: molecular_shells,inspect_basis,normalized_contractions,cartesian_powers,cartesian_to_spherical
    use iso_c_binding, only: c_signed_char
    use omp_lib, only: omp_get_wtime
    implicit none
    type(molecular_shells) :: model
+   type(memo_cache) :: memo
+   integer(8) :: ri_bytes
+   type(xc_tile), allocatable :: tiles(:)
+   integer, allocatable :: owner(:)
+   real(dp), allocatable :: raw(:)
+   character(12) :: mode
    type(shell), allocatable :: orb(:)
    integer(c_signed_char), allocatable :: mask(:,:)
    real(dp), allocatable :: grid(:,:),weights(:),pts(:,:),ao(:,:,:),h(:,:,:,:),coef(:,:),tr(:,:)
@@ -19,25 +25,42 @@ program reference
    call inspect_basis("basis","",.false.,z,model,stat)
    if (stat/=0) error stop "basis"
    call enumerate(model%orbital,z,xyz,orb)
-   call native_grid(orb,z,xyz,.false.,grid,weights,mask,ng)
-   ! Add exact centers, near-center displacements, axes and an irregular tail.
-   n=ng+31
+   call native_grid(orb,z,xyz,.false.,grid,weights,mask,ng,owner,raw)
+   call get_command_argument(1,mode)
    na=model%orbital%nsph
-   allocate(pts(3,n),ao(n,na,0:3),h(n,na,3,3))
-   pts(:,:ng)=grid(:,:ng)
-   k=ng
-   do i=1,3
-      k=k+1
-      pts(:,k)=xyz(:,i)
-      do j=1,3
-         do u=1,3
-            k=k+1
-            pts(:,k)=xyz(:,i)
-            pts(j,k)=pts(j,k)+merge(1.d-10,real(2*u-5,dp)*0.35_dp,u==1)
+   if(mode=="tiles") then
+      n=ng
+      call partition_grid(orb,grid(:,:n),weights(:n),owner(:n),raw(:n),tiles)
+      open(newunit=f,file="grid.bin",access="stream",form="unformatted",status="replace")
+      call plan_memo(orb,model%auxiliary%nsph,.true.,memo,ri_bytes)
+      write(f) size(tiles),model%auxiliary%nsph,ri_bytes,weights(:n),owner(:n),raw(:n)
+      do i=1,size(tiles)
+         associate(b=>tiles(i))
+            write(f) b%lo-1,b%hi-b%lo+1,size(b%ao),b%ao-1
+         end associate
+      enddo
+      close(f)
+      pts=grid(:,:n)
+   else
+      ! Add exact centers, near-center displacements, axes and an irregular tail.
+      n=ng+31
+      allocate(pts(3,n))
+      pts(:,:ng)=grid(:,:ng)
+      k=ng
+      do i=1,3
+         k=k+1
+         pts(:,k)=xyz(:,i)
+         do j=1,3
+            do u=1,3
+               k=k+1
+               pts(:,k)=xyz(:,i)
+               pts(j,k)=pts(j,k)+merge(1.d-10,real(2*u-5,dp)*0.35_dp,u==1)
+            enddo
          enddo
       enddo
-   enddo
-   pts(:,n)=[0.17_dp,-0.31_dp,1.23_dp]
+      pts(:,n)=[0.17_dp,-0.31_dp,1.23_dp]
+   endif
+   allocate(ao(n,na,0:3),h(n,na,3,3))
    open(newunit=f,file="input.bin",access="stream",form="unformatted",status="replace")
    write(f) n,na,size(orb),pts
    do i=1,size(orb)

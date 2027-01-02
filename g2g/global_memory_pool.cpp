@@ -49,11 +49,13 @@ size_t GlobalMemoryPool::queryActualFreeVRAMLocked(int device,
     // long-lived cached arrays are NOT returned, so cudaMemGetInfo reports
     // strictly honest, contiguous, allocatable VRAM.
     cudaStreamSynchronize(0);
+#if CUDART_VERSION >= 11020
     cudaMemPool_t mempool = nullptr;
     if (cudaDeviceGetDefaultMemPool(&mempool, device) == cudaSuccess &&
         mempool != nullptr) {
       cudaMemPoolTrimTo(mempool, 0);
     }
+#endif
   }
   size_t live_free = 0, live_total = 0;
   if (cudaMemGetInfo(&live_free, &live_total) != cudaSuccess) {
@@ -82,11 +84,13 @@ size_t GlobalMemoryPool::ensureDriverFreeVRAMLocked(size_t needed_bytes,
   // cudaMallocAsync pool blocks back to the CUDA driver so synchronous
   // cudaMalloc callers (cuSOLVER DSYEVD, int3lu_gpu_prefetch) can use them.
   cudaStreamSynchronize(0);
+#if CUDART_VERSION >= 11020
   cudaMemPool_t mempool = nullptr;
   if (cudaDeviceGetDefaultMemPool(&mempool, device) == cudaSuccess &&
       mempool != nullptr) {
     cudaMemPoolTrimTo(mempool, 0);
   }
+#endif
   if (cudaMemGetInfo(&live_free, &live_total) != cudaSuccess) {
     return 0;
   }
@@ -273,11 +277,13 @@ void GlobalMemoryPool::initLocked(double free_global_memory,
     cudaDeviceSynchronize();
     // Trim cached cudaMallocAsync blocks from any prior Partition::clear() so
     // cudaMemGetInfo reports true physical free VRAM.
+#if CUDART_VERSION >= 11020
     cudaMemPool_t mempool = nullptr;
     if (cudaDeviceGetDefaultMemPool(&mempool, i) == cudaSuccess &&
         mempool != nullptr) {
       cudaMemPoolTrimTo(mempool, 0);
     }
+#endif
     size_t free_memory = 0, total_memory = 0;
     cudaGetMemoryInfo(free_memory, total_memory);
 

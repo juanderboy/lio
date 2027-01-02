@@ -19,13 +19,16 @@ __device__ inline void powers(T x, int a, T &v, T &d, T &dd) {
 }
 
 template<class T, class Storage = T>
-__global__ void orbitals(const double3 *__restrict__ points, int n, int nao,
+__device__ inline void evaluate_orbitals(const double3 *__restrict__ points, int n, int nao,
                          const Shell *__restrict__ shells, const double2 *__restrict__ prim,
                          const int *__restrict__ offsets, const Term *__restrict__ terms,
-                         Storage *__restrict__ out) {
+                         Storage *__restrict__ out,
+                         const int *__restrict__ local) {
     const int p = blockIdx.x * blockDim.x + threadIdx.x;
     if (p >= n) return;
     const Shell &sh = shells[blockIdx.y];
+    const int col = local ? local[blockIdx.y] : sh.first;
+    if (col < 0) return;
     const double3 point = points[p];
     const double x = point.x-sh.center[0], y = point.y-sh.center[1], z = point.z-sh.center[2];
     const double rr = x*x+y*y+z*z;
@@ -42,7 +45,7 @@ __global__ void orbitals(const double3 *__restrict__ points, int n, int nao,
     // terms before narrowing, especially near zeros of diagonal Hessians.
     if (sh.l==0) {
         const double scale=terms[offsets[sh.first]].w;
-        Storage *dst=out+size_t(sh.first)*n+p;
+        Storage *dst=out+size_t(col)*n+p;
         dst[0]=scale*f;
         dst[stride]=scale*df*x;
         dst[2*stride]=scale*df*y;
@@ -76,7 +79,7 @@ __global__ void orbitals(const double3 *__restrict__ points, int n, int nao,
             h[2]+=a*d[0]*v[1]*d[2];
             h[4]+=a*v[0]*d[1]*d[2];
         }
-        Storage *dst=out+size_t(m)*n+p;
+        Storage *dst=out+size_t(col+m-sh.first)*n+p;
         dst[0]=T(f)*poly;
         // Component planes: value, x y z, xx xy xz yy yz zz.
         #pragma unroll
@@ -90,5 +93,14 @@ __global__ void orbitals(const double3 *__restrict__ points, int n, int nao,
             }
         }
     }
+}
+
+template<class T, class Storage = T>
+__global__ void orbitals(const double3 *__restrict__ points, int n, int nao,
+                         const Shell *__restrict__ shells, const double2 *__restrict__ prim,
+                         const int *__restrict__ offsets, const Term *__restrict__ terms,
+                         Storage *__restrict__ out,
+                         const int *__restrict__ local = nullptr) {
+    evaluate_orbitals<T,Storage>(points,n,nao,shells,prim,offsets,terms,out,local);
 }
 } // namespace spherical
